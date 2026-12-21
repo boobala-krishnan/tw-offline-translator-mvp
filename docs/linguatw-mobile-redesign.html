@@ -1,0 +1,951 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LinguaTW — Mobile Redesign (iOS &amp; Android)</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    /* Subtle scrollbar inside phone preview */
+    .phone-scroll::-webkit-scrollbar { width: 4px; }
+    .phone-scroll::-webkit-scrollbar-thumb {
+      background: rgba(128, 128, 128, 0.28);
+      border-radius: 999px;
+    }
+    .phone-scroll::-webkit-scrollbar-track { background: transparent; }
+
+    /* Live listening pulse */
+    @keyframes livePulse {
+      0%, 100% { transform: scale(1); opacity: 0.55; }
+      50% { transform: scale(1.75); opacity: 0; }
+    }
+    .pulse-ring { animation: livePulse 1.5s ease-out infinite; }
+
+    @keyframes eqBar {
+      0%, 100% { transform: scaleY(0.32); }
+      50% { transform: scaleY(1); }
+    }
+    .eq-bar { transform-origin: center; animation: eqBar 0.85s ease-in-out infinite; }
+    .eq-bar:nth-child(2) { animation-delay: 0.14s; }
+    .eq-bar:nth-child(3) { animation-delay: 0.28s; }
+    .eq-bar:nth-child(4) { animation-delay: 0.08s; }
+    .eq-bar:nth-child(5) { animation-delay: 0.22s; }
+
+    /* Sheet slide-up */
+    @keyframes sheetIn {
+      from { transform: translateY(100%); opacity: 0.6; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .sheet-enter { animation: sheetIn 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
+
+    /* Phone-scoped Light / Dark theme tokens (independent of host theme) */
+    #phone-frame[data-phone-theme="light"] {
+      --p-bg: #f4f7f8;
+      --p-card: #ffffff;
+      --p-border: #dde4e8;
+      --p-fg: #0f172a;
+      --p-muted: #526370;
+      --p-link: #0f766e;
+      --p-success: #15803d;
+      --p-warning: #b45309;
+      --p-frame-bezel: #1e293b;
+      --p-zh-bg: #eff6ff;
+      --p-zh-border: #3b82f6;
+      --p-en-bg: #ecfdf5;
+      --p-en-border: #0f766e;
+      --p-warn-bg: #fef3c7;
+      --p-warn-border: #f59e0b;
+      --p-teal-bg: #e6f4f1;
+      --p-teal-border: #99d5cb;
+      --p-cutout: #0f172a;
+      --p-backdrop: rgba(15, 23, 42, 0.45);
+      background-color: var(--p-bg);
+      color: var(--p-fg);
+      border-color: var(--p-frame-bezel);
+    }
+
+    #phone-frame[data-phone-theme="dark"] {
+      --p-bg: #0b1215;
+      --p-card: #131e24;
+      --p-border: #23333c;
+      --p-fg: #edf3f5;
+      --p-muted: #93a7b2;
+      --p-link: #5eead4;
+      --p-success: #4ade80;
+      --p-warning: #fbbf24;
+      --p-frame-bezel: #020617;
+      --p-zh-bg: rgba(59, 130, 246, 0.14);
+      --p-zh-border: #60a5fa;
+      --p-en-bg: rgba(20, 184, 166, 0.14);
+      --p-en-border: #2dd4bf;
+      --p-warn-bg: rgba(217, 119, 6, 0.18);
+      --p-warn-border: rgba(251, 191, 36, 0.45);
+      --p-teal-bg: rgba(20, 184, 166, 0.16);
+      --p-teal-border: rgba(45, 212, 191, 0.4);
+      --p-cutout: #020617;
+      --p-backdrop: rgba(0, 0, 0, 0.62);
+      background-color: var(--p-bg);
+      color: var(--p-fg);
+      border-color: var(--p-frame-bezel);
+    }
+
+    /* Brand teal button (guaranteed WCAG AA contrast in both themes) */
+    .btn-teal {
+      background-color: #0f766e;
+      color: #ffffff;
+    }
+    .btn-teal:hover { background-color: #0d655e; }
+    .btn-stop {
+      background-color: #be123c;
+      color: #ffffff;
+    }
+    .btn-stop:hover { background-color: #9f1239; }
+
+    /* Soft semantic tints */
+    .tint-zh {
+      background-color: rgba(59, 130, 246, 0.09);
+      border-left: 3px solid rgba(59, 130, 246, 0.65);
+    }
+    .tint-en {
+      background-color: rgba(15, 118, 110, 0.09);
+      border-left: 3px solid rgba(15, 118, 110, 0.75);
+    }
+    .tint-warn {
+      background-color: rgba(217, 119, 6, 0.12);
+      border-color: rgba(217, 119, 6, 0.35);
+    }
+    .tint-teal {
+      background-color: rgba(15, 118, 110, 0.12);
+      border-color: rgba(15, 118, 110, 0.32);
+    }
+    .tint-danger {
+      background-color: rgba(190, 18, 60, 0.12);
+      border-color: rgba(190, 18, 60, 0.35);
+    }
+
+    /* Phone-scoped tint overrides so Light/Dark toggle works cleanly */
+    #phone-frame .tint-zh {
+      background-color: var(--p-zh-bg);
+      border-left: 3px solid var(--p-zh-border);
+    }
+    #phone-frame .tint-en {
+      background-color: var(--p-en-bg);
+      border-left: 3px solid var(--p-en-border);
+    }
+    #phone-frame .tint-warn {
+      background-color: var(--p-warn-bg);
+      border-color: var(--p-warn-border);
+    }
+    #phone-frame .tint-teal {
+      background-color: var(--p-teal-bg);
+      border-color: var(--p-teal-border);
+    }
+    #phone-frame .p-bg { background-color: var(--p-bg); }
+    #phone-frame .p-card { background-color: var(--p-card); }
+    #phone-frame .p-border { border-color: var(--p-border); }
+    #phone-frame .p-fg { color: var(--p-fg); }
+    #phone-frame .p-muted { color: var(--p-muted); }
+    #phone-frame .p-link { color: var(--p-link); }
+    #phone-frame .p-success-dot { background-color: var(--p-success); }
+    #phone-frame .p-success-text { color: var(--p-success); }
+    #phone-frame .p-warning-dot { background-color: var(--p-warning); }
+    #phone-frame .p-cutout { background-color: var(--p-cutout); }
+    #phone-frame .p-backdrop { background-color: var(--p-backdrop); }
+    #phone-frame .p-toast { background-color: var(--p-fg); color: var(--p-bg); }
+    #phone-frame .p-homebar { background-color: var(--p-muted); }
+    #phone-frame .p-hover-bg:hover { background-color: var(--p-bg); }
+
+    /* Platform frame polish */
+    .phone-frame {
+      width: 100%;
+      max-width: 392px;
+      height: 760px;
+      border-radius: 44px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(128, 128, 128, 0.25);
+    }
+    .phone-frame.android {
+      border-radius: 30px;
+    }
+    .line-clamp-2 {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-6">
+    <!-- Page Header -->
+    <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 pb-5 border-b border-[var(--border)]">
+      <div>
+        <div class="flex items-center gap-2 mb-1">
+          <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium tint-teal border text-[var(--foreground)]">
+            Interactive Prototype
+          </span>
+          <span class="text-xs text-[var(--muted-foreground)]">iOS &amp; Android · 390px target</span>
+        </div>
+        <h1 class="text-xl font-semibold tracking-tight">LinguaTW Mobile Redesign</h1>
+        <p class="text-sm text-[var(--muted-foreground)] mt-0.5">
+          Replaces the 6-card desktop sidebar with a thumb-zone bottom dock, compact bilingual cards, and a Settings &amp; Privacy sheet.
+        </p>
+      </div>
+      <!-- Platform & Phone Theme Toggles -->
+      <div class="flex flex-wrap items-center gap-2 self-start">
+        <div class="inline-flex items-center p-1 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+          <button id="plat-ios" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium transition bg-[var(--primary)] text-[var(--primary-foreground)]">
+            iOS
+          </button>
+          <button id="plat-android" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium transition text-[var(--muted-foreground)]">
+            Android
+          </button>
+        </div>
+        <div class="inline-flex items-center p-1 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+          <button id="theme-light" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium transition bg-[var(--primary)] text-[var(--primary-foreground)] inline-flex items-center gap-1.5">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            Light
+          </button>
+          <button id="theme-dark" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium transition text-[var(--muted-foreground)] inline-flex items-center gap-1.5">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
+            Dark
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Two-Column Showcase -->
+    <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      <!-- Left: Interactive Controls & Rationale -->
+      <div class="lg:col-span-5 space-y-5 order-2 lg:order-1">
+        <!-- State Switcher -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-semibold">Preview App State</h2>
+            <span class="text-xs text-[var(--muted-foreground)]">Click to inspect</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2" id="state-buttons">
+            <button data-state="idle" class="state-btn px-3 py-2 rounded-xl border text-xs font-medium text-left transition">
+              Ready / Idle
+            </button>
+            <button data-state="listening" class="state-btn px-3 py-2 rounded-xl border text-xs font-medium text-left transition">
+              Listening (Live)
+            </button>
+            <button data-state="coldstart" class="state-btn px-3 py-2 rounded-xl border text-xs font-medium text-left transition">
+              Cold Start (Seg 1)
+            </button>
+            <button data-state="backlog" class="state-btn px-3 py-2 rounded-xl border text-xs font-medium text-left transition">
+              Queue Backlog (2)
+            </button>
+            <button data-state="draining" class="state-btn px-3 py-2 rounded-xl border text-xs font-medium text-left transition">
+              Stop / Draining
+            </button>
+            <button data-state="hidden" class="state-btn px-3 py-2 rounded-xl border text-xs font-medium text-left transition">
+              Backgrounded Stop
+            </button>
+            <button data-state="single" class="state-btn px-3 py-2 rounded-xl border text-xs font-medium text-left transition">
+              Single Clip Mode
+            </button>
+            <button data-state="demo" class="state-btn px-3 py-2 rounded-xl border text-xs font-medium text-left transition">
+              Demo (Offline)
+            </button>
+          </div>
+          <div class="pt-2 border-t border-[var(--border)] flex flex-wrap gap-2">
+            <button id="toggle-sheet-btn" type="button" class="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs font-medium hover:opacity-90">
+              Open Settings &amp; Privacy Sheet
+            </button>
+            <button id="toggle-order-btn" type="button" class="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs font-medium hover:opacity-90">
+              Order: Newest at bottom
+            </button>
+          </div>
+        </div>
+
+        <!-- Key Changes from Desktop Screenshot -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3">
+          <h2 class="text-sm font-semibold">What Changed from Your Screenshot</h2>
+          <ul class="space-y-2.5 text-xs text-[var(--muted-foreground)] leading-relaxed">
+            <li class="flex gap-2">
+              <span class="text-[var(--foreground)] font-semibold shrink-0">1.</span>
+              <span><strong class="text-[var(--foreground)]">Sidebar → Bottom Sheet + Top Pill:</strong> Privacy, Mode, Backend URL, and Re-check moved behind the top status pill so the conversation appears immediately above the fold.</span>
+            </li>
+            <li class="flex gap-2">
+              <span class="text-[var(--foreground)] font-semibold shrink-0">2.</span>
+              <span><strong class="text-[var(--foreground)]">Thumb-Zone Control Dock:</strong> Live/Single clip toggle, elapsed timer, quota (`9 / 60`), and `Start/Stop listening` stay pinned at the bottom within one-hand reach (`56px` hit target + safe area).</span>
+            </li>
+            <li class="flex gap-2">
+              <span class="text-[var(--foreground)] font-semibold shrink-0">3.</span>
+              <span><strong class="text-[var(--foreground)]">Compact Bilingual Cards:</strong> Cut card height ~55% by replacing dual wide Copy pills and noisy inference footers with icon copy, tap-to-copy, and a collapsible `Details` row.</span>
+            </li>
+            <li class="flex gap-2">
+              <span class="text-[var(--foreground)] font-semibold shrink-0">4.</span>
+              <span><strong class="text-[var(--foreground)]">Repetition-Loop Guard:</strong> Your screenshot’s `你好` → `"hi Hi Hi Hi…"` loop is clamped to 2 lines with a `Possible repetition · Show full` chip so one bad decode can’t eat the whole phone screen.</span>
+            </li>
+            <li class="flex gap-2">
+              <span class="text-[var(--foreground)] font-semibold shrink-0">5.</span>
+              <span><strong class="text-[var(--foreground)]">1-Based Card Numbering:</strong> Fixed the `segment 0..9` (`10 phrases` vs `9 / 60`) mismatch from the screenshot; accepted cards count `1..10`, while skipped `no_speech` segments show separately.</span>
+            </li>
+            <li class="flex gap-2">
+              <span class="text-[var(--foreground)] font-semibold shrink-0">6.</span>
+              <span><strong class="text-[var(--foreground)]">Mobile-Native States:</strong> Added dedicated visual states for cold start, queue depth `≥ 2` warning, post-Stop draining (`Cancel`), and persistent return banner after backgrounding.</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Right: Phone Mockup -->
+      <div class="lg:col-span-7 flex flex-col items-center order-1 lg:order-2">
+        <div id="phone-frame" data-phone-theme="light" class="phone-frame relative border-[6px] flex flex-col overflow-hidden transition-colors duration-200">
+          <!-- OS Status Bar -->
+          <div id="os-statusbar" class="shrink-0 h-10 px-6 flex items-center justify-between text-xs font-semibold select-none p-fg">
+            <span>1:52</span>
+            <!-- Dynamic Island (iOS) / Punch hole (Android) -->
+            <div id="os-cutout" class="w-24 h-6 rounded-full p-cutout"></div>
+            <div class="flex items-center gap-1.5 text-xs">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M2 18h3v3H2v-3zm5-4h3v7H7v-7zm5-5h3v12h-3V9zm5-5h3v17h-3V4z"/></svg>
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M12 18a2 2 0 110 4 2 2 0 010-4zm-4.95-2.83a7 7 0 019.9 0l-1.41 1.41a5 5 0 00-7.08 0l-1.41-1.41zm-3.53-3.53a12 12 0 0116.96 0l-1.41 1.41a10 10 0 00-14.14 0l-1.41-1.41z"/></svg>
+              <div class="w-5 h-2.5 rounded-sm border border-current p-0.5 flex items-center">
+                <div class="w-3/4 h-full bg-current rounded-[1px]"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Compact Sticky App Top Bar -->
+          <header class="shrink-0 px-4 py-2.5 border-b p-border p-card flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-8 h-8 rounded-xl btn-teal flex items-center justify-center shrink-0 font-bold text-xs">
+                TW
+              </div>
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-sm font-semibold truncate p-fg">LinguaTW</span>
+                  <span class="text-xs p-muted shrink-0">繁→EN</span>
+                </div>
+                <!-- Tappable Status Pill -> opens Settings & Privacy sheet -->
+                <button id="header-status-pill" type="button" class="flex items-center gap-1.5 text-xs p-muted transition">
+                  <span id="status-dot" class="w-2 h-2 rounded-full p-success-dot"></span>
+                  <span id="header-status-text" class="truncate">Local · Ready</span>
+                  <svg class="w-3 h-3 shrink-0" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.17l3.71-3.94a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-1 shrink-0">
+              <button id="clear-btn" type="button" title="Clear conversation" class="w-10 h-10 rounded-full flex items-center justify-center p-muted p-hover-bg transition">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+              </button>
+              <button id="settings-btn" type="button" title="Settings & Privacy" class="w-10 h-10 rounded-full flex items-center justify-center p-muted p-hover-bg transition">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.77 1.02 1.42 1.09H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+              </button>
+            </div>
+          </header>
+
+          <!-- Dynamic Banner Slot (only shown when relevant) -->
+          <div id="banner-slot" class="shrink-0"></div>
+
+          <!-- Scrollable Conversation Feed -->
+          <main id="feed" class="phone-scroll flex-1 overflow-y-auto px-3 py-3 space-y-2.5 p-bg">
+            <!-- Populated by JS -->
+          </main>
+
+          <!-- Toast (copy feedback) -->
+          <div id="toast" class="hidden absolute bottom-36 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full p-toast text-xs font-medium shadow-lg z-20 pointer-events-none">
+            Copied to clipboard
+          </div>
+
+          <!-- Sticky Bottom Thumb-Zone Control Dock -->
+          <footer class="shrink-0 border-t p-border p-card px-4 pt-2.5 pb-2 space-y-2.5">
+            <!-- Compact Sub-Mode Segmented Control -->
+            <div class="flex items-center justify-between gap-2">
+              <div class="inline-flex p-0.5 rounded-xl p-bg border p-border" id="dock-mode-toggle">
+                <button id="sub-live" type="button" class="px-3 py-1 rounded-lg text-xs font-medium transition">
+                  Live <span class="opacity-70">beta</span>
+                </button>
+                <button id="sub-single" type="button" class="px-3 py-1 rounded-lg text-xs font-medium transition">
+                  Single clip
+                </button>
+              </div>
+              <div id="dock-meta" class="text-xs p-muted font-mono tabular-nums truncate">
+                0:16 / 10:00 · 10/60
+              </div>
+            </div>
+
+            <!-- Live Status Strip (compact, single line) -->
+            <div id="status-strip" class="flex items-center justify-between gap-2 text-xs min-h-[20px] p-fg">
+              <!-- Populated by JS -->
+            </div>
+
+            <!-- Primary Thumb Action Row -->
+            <div id="action-row" class="flex items-center gap-2">
+              <!-- Populated by JS -->
+            </div>
+
+            <!-- Subtle idle caption -->
+            <div id="dock-caption" class="text-xs text-center p-muted leading-tight">
+              Near-live utterance segments · audio stays local
+            </div>
+
+            <!-- Home Gesture Bar (iOS / Android) -->
+            <div class="pt-1 flex justify-center">
+              <div id="os-homebar" class="w-32 h-1 rounded-full p-homebar opacity-45"></div>
+            </div>
+          </footer>
+
+          <!-- Bottom Sheet: Settings, Mode, Backend & Privacy -->
+          <div id="sheet-backdrop" class="hidden absolute inset-0 p-backdrop z-30 flex items-end">
+            <div class="sheet-enter w-full max-h-[85%] overflow-y-auto phone-scroll rounded-t-3xl p-card border-t p-border px-4 pt-2.5 pb-6 space-y-4 p-fg">
+              <div class="flex justify-center">
+                <div class="w-10 h-1 rounded-full p-homebar opacity-40"></div>
+              </div>
+
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="text-base font-semibold">Settings &amp; Privacy</h3>
+                  <p class="text-xs p-muted">Session only · nothing saved on disk</p>
+                </div>
+                <button id="close-sheet-btn" type="button" class="w-9 h-9 rounded-full p-bg border p-border p-fg flex items-center justify-center text-sm font-medium">
+                  ✕
+                </button>
+              </div>
+
+              <!-- Privacy Card -->
+              <div class="rounded-2xl border p-border p-bg p-3.5 space-y-2">
+                <div class="flex items-center gap-2 text-xs font-semibold">
+                  <svg class="w-4 h-4 p-success-text" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  Privacy-first by design
+                </div>
+                <ul class="text-xs p-muted space-y-1 pl-1">
+                  <li>• No cloud inference or translation fallback</li>
+                  <li>• No telemetry, analytics, ads, or remote fonts</li>
+                  <li>• Audio blobs are released after upload or discard</li>
+                </ul>
+              </div>
+
+              <!-- Mode Picker -->
+              <div class="space-y-2">
+                <div class="text-xs font-semibold p-muted uppercase tracking-wide">Inference Mode</div>
+                <div class="grid grid-cols-2 gap-2">
+                  <button id="sheet-mode-local" type="button" class="p-3 rounded-2xl border text-left transition p-fg">
+                    <div class="text-xs font-semibold">Local backend</div>
+                    <div class="text-xs p-muted mt-0.5">Your FastAPI server</div>
+                  </button>
+                  <button id="sheet-mode-demo" type="button" class="p-3 rounded-2xl border text-left transition p-fg">
+                    <div class="text-xs font-semibold">Demo (offline)</div>
+                    <div class="text-xs p-muted mt-0.5">Canned phrases, no mic</div>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Appearance Picker inside Settings Sheet -->
+              <div class="rounded-2xl border p-border p-bg p-3 flex items-center justify-between">
+                <span class="text-xs font-medium">Appearance</span>
+                <button id="sheet-theme-btn" type="button" class="text-xs font-medium p-link">Light</button>
+              </div>
+
+              <!-- Backend Status -->
+              <div class="rounded-2xl border p-border p-bg p-3.5 space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-semibold">Local backend</span>
+                  <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium tint-teal border p-fg">
+                    <span class="w-1.5 h-1.5 rounded-full p-success-dot"></span>
+                    Models ready
+                  </span>
+                </div>
+                <div class="text-xs font-mono p-muted break-all">
+                  http://127.0.0.1:8000
+                </div>
+                <div class="text-xs p-muted">
+                  Mobile browsers require <span class="font-mono">https://</span> or <span class="font-mono">adb reverse</span> for live mic capture (<span class="font-mono">AudioWorklet</span>). Background recording isn’t supported.
+                </div>
+                <button id="recheck-btn" type="button" class="w-full py-2 rounded-xl border p-border p-card p-fg text-xs font-medium">
+                  Re-check connection
+                </button>
+              </div>
+
+              <!-- Transcript Preferences -->
+              <div class="space-y-2">
+                <div class="text-xs font-semibold p-muted uppercase tracking-wide">Transcript</div>
+                <div class="rounded-2xl border p-border p-bg divide-y p-border">
+                  <div class="p-3 flex items-center justify-between">
+                    <span class="text-xs font-medium">Card order</span>
+                    <button id="sheet-order-btn" type="button" class="text-xs font-medium p-link">Newest at bottom</button>
+                  </div>
+                  <div class="p-3 flex items-center justify-between border-t p-border">
+                    <span class="text-xs font-medium">Show inference timings</span>
+                    <input id="sheet-timings-toggle" type="checkbox" class="w-4 h-4 accent-[#0f766e]" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="text-center text-xs p-muted pt-1">
+                LinguaTW 0.1.0 · Local beta · Zero persistence
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="mt-3 text-xs text-[var(--muted-foreground)] text-center max-w-sm">
+          Tap the <strong>status pill</strong> or gear icon for Settings &amp; Privacy. Tap <strong>Details</strong> or <strong>Copy</strong> on any card.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Real sample phrases taken directly from the user's screenshot (1-based numbering!)
+    const phrases = [
+      {
+        num: 1, seq: 0, time: '1:49 PM',
+        zh: '你好',
+        en: 'hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi',
+        repeatWarning: true,
+        capturedMs: 980, sessionMs: 1200, durationMs: 980, inferMs: 1120
+      },
+      {
+        num: 2, seq: 1, time: '1:49 PM',
+        zh: '我叫捷克',
+        en: 'I am sorry to the Czech Republic.',
+        mtNote: true,
+        capturedMs: 1140, sessionMs: 2800, durationMs: 1140, inferMs: 910
+      },
+      {
+        num: 3, seq: 2, time: '1:49 PM',
+        zh: '你叫什麼名字',
+        en: 'What is your name?',
+        capturedMs: 1320, sessionMs: 4900, durationMs: 1320, inferMs: 1210
+      },
+      {
+        num: 4, seq: 3, time: '1:49 PM',
+        zh: '我叫艾琳',
+        en: "I'm sorry for Eileen.",
+        capturedMs: 980, sessionMs: 6500, durationMs: 980, inferMs: 1080
+      },
+      {
+        num: 5, seq: 4, time: '1:49 PM',
+        zh: '很高興認識你',
+        en: 'I am very happy to know you.',
+        capturedMs: 1400, sessionMs: 8400, durationMs: 1400, inferMs: 930
+      },
+      {
+        num: 6, seq: 5, time: '1:49 PM',
+        zh: '我也是',
+        en: 'I am also.',
+        capturedMs: 900, sessionMs: 9800, durationMs: 900, inferMs: 1180
+      },
+      {
+        num: 7, seq: 6, time: '1:49 PM',
+        zh: '你好嗎',
+        en: 'Are you good?',
+        capturedMs: 960, sessionMs: 11200, durationMs: 960, inferMs: 1450
+      },
+      {
+        num: 8, seq: 7, time: '1:49 PM',
+        zh: '我很好，謝謝',
+        en: "I'm sorry, thank you.",
+        capturedMs: 1260, sessionMs: 12900, durationMs: 1260, inferMs: 1340
+      },
+      {
+        num: 9, seq: 8, time: '1:49 PM',
+        zh: '我也很好',
+        en: "I'm fine too.",
+        capturedMs: 1020, sessionMs: 14600, durationMs: 1020, inferMs: 1090
+      },
+      {
+        num: 10, seq: 9, time: '1:49 PM',
+        zh: '你好',
+        en: 'hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi Hi',
+        repeatWarning: true,
+        capturedMs: 1010, sessionMs: 16400, durationMs: 1010, inferMs: 1930
+      }
+    ];
+
+    const demoPhrases = [
+      { num: 1, seq: 0, time: 'Demo', zh: '請問捷運站在哪裡？', en: 'Excuse me, where is the MRT station?', demo: true, capturedMs: 0, sessionMs: 0, inferMs: 0 },
+      { num: 2, seq: 1, time: 'Demo', zh: '直走兩個路口就會看到了。', en: 'Go straight for two intersections and you will see it.', demo: true, capturedMs: 0, sessionMs: 0, inferMs: 0 },
+      { num: 3, seq: 2, time: 'Demo', zh: '謝謝你的幫忙！', en: 'Thank you for your help!', demo: true, capturedMs: 0, sessionMs: 0, inferMs: 0 }
+    ];
+
+    let appState = 'listening';
+    let platform = 'ios';
+    let phoneTheme = 'light';
+    let newestBottom = true;
+    let showAllTimings = false;
+    const expandedDetails = new Set();
+    const expandedRepeats = new Set();
+    let toastTimer = null;
+
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg) {
+      const t = $('toast');
+      t.textContent = msg;
+      t.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => t.classList.add('hidden'), 1500);
+    }
+
+    function setPhoneTheme(t) {
+      phoneTheme = t;
+      $('phone-frame').dataset.phoneTheme = t;
+      const isDark = t === 'dark';
+      $('theme-light').className = !isDark
+        ? 'px-3 py-1.5 rounded-lg text-xs font-medium transition bg-[var(--primary)] text-[var(--primary-foreground)] inline-flex items-center gap-1.5'
+        : 'px-3 py-1.5 rounded-lg text-xs font-medium transition text-[var(--muted-foreground)] inline-flex items-center gap-1.5';
+      $('theme-dark').className = isDark
+        ? 'px-3 py-1.5 rounded-lg text-xs font-medium transition bg-[var(--primary)] text-[var(--primary-foreground)] inline-flex items-center gap-1.5'
+        : 'px-3 py-1.5 rounded-lg text-xs font-medium transition text-[var(--muted-foreground)] inline-flex items-center gap-1.5';
+      $('sheet-theme-btn').textContent = isDark ? 'Dark' : 'Light';
+    }
+
+    function setPlatform(p) {
+      platform = p;
+      const frame = $('phone-frame');
+      const cutout = $('os-cutout');
+      const home = $('os-homebar');
+      if (p === 'android') {
+        frame.classList.add('android');
+        cutout.className = 'w-4 h-4 rounded-full p-cutout';
+        home.className = 'w-24 h-1 rounded-full p-homebar opacity-45';
+        $('plat-android').className = 'px-3 py-1.5 rounded-lg text-xs font-medium transition bg-[var(--primary)] text-[var(--primary-foreground)]';
+        $('plat-ios').className = 'px-3 py-1.5 rounded-lg text-xs font-medium transition text-[var(--muted-foreground)]';
+      } else {
+        frame.classList.remove('android');
+        cutout.className = 'w-24 h-6 rounded-full p-cutout';
+        home.className = 'w-32 h-1 rounded-full p-homebar opacity-45';
+        $('plat-ios').className = 'px-3 py-1.5 rounded-lg text-xs font-medium transition bg-[var(--primary)] text-[var(--primary-foreground)]';
+        $('plat-android').className = 'px-3 py-1.5 rounded-lg text-xs font-medium transition text-[var(--muted-foreground)]';
+      }
+    }
+
+    function updateStateButtons() {
+      document.querySelectorAll('.state-btn').forEach((btn) => {
+        const active = btn.dataset.state === appState;
+        btn.className = active
+          ? 'state-btn px-3 py-2 rounded-xl border text-xs font-medium text-left transition tint-teal text-[var(--foreground)]'
+          : 'state-btn px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--background)] text-xs font-medium text-left transition text-[var(--muted-foreground)] hover:text-[var(--foreground)]';
+      });
+    }
+
+    function renderBanner() {
+      const slot = $('banner-slot');
+      if (appState === 'hidden') {
+        slot.innerHTML = `
+          <div class="px-3.5 py-2.5 tint-warn border-b flex items-start justify-between gap-2 text-xs p-fg">
+            <div>
+              <div class="font-semibold">Listening stopped</div>
+              <div class="p-muted mt-0.5">The app moved to the background, so the mic was released.</div>
+            </div>
+            <button id="dismiss-banner" type="button" class="px-2 py-1 rounded-lg border p-border p-card p-fg font-medium shrink-0">OK</button>
+          </div>`;
+        $('dismiss-banner').onclick = () => { appState = 'idle'; render(); };
+      } else if (appState === 'coldstart') {
+        slot.innerHTML = `
+          <div class="px-3.5 py-2 tint-teal border-b flex items-center gap-2 text-xs p-fg">
+            <span class="w-2 h-2 rounded-full bg-[#0f766e] animate-ping shrink-0"></span>
+            <span><strong>Warming up models</strong> — pause briefly after your first phrase.</span>
+          </div>`;
+      } else if (appState === 'backlog') {
+        slot.innerHTML = `
+          <div class="px-3.5 py-2 tint-warn border-b flex items-center justify-between gap-2 text-xs p-fg">
+            <span><strong>2 queued</strong> — backend is falling behind.</span>
+            <span class="font-mono font-semibold">2 / 4</span>
+          </div>`;
+      } else if (appState === 'demo') {
+        slot.innerHTML = `
+          <div class="px-3.5 py-2 border-b p-border p-bg text-xs p-muted flex items-center justify-between">
+            <span>Offline demo · zero network requests</span>
+            <button id="exit-demo" type="button" class="font-medium p-link">Switch to Local</button>
+          </div>`;
+        $('exit-demo').onclick = () => { appState = 'idle'; render(); };
+      } else {
+        slot.innerHTML = '';
+      }
+    }
+
+    function renderFeed() {
+      const feed = $('feed');
+      const items = appState === 'demo' ? demoPhrases : (appState === 'coldstart' ? phrases.slice(0, 1) : phrases);
+      const ordered = newestBottom ? items : [...items].reverse();
+
+      const headerRow = `
+        <div class="flex items-center justify-between px-1 pb-0.5 text-xs p-muted">
+          <span>${items.length} ${items.length === 1 ? 'phrase' : 'phrases'} · ${newestBottom ? 'newest at bottom' : 'newest first'}</span>
+          <span>Session only</span>
+        </div>`;
+
+      const cardsHtml = ordered.map((p) => {
+        const showDetail = showAllTimings || expandedDetails.has(p.num);
+        const isClamped = p.repeatWarning && !expandedRepeats.has(p.num);
+        return `
+          <article class="rounded-2xl p-card border p-border p-3 space-y-2 p-fg">
+            <!-- Minimal Metadata Header -->
+            <div class="flex items-center justify-between gap-2 text-xs p-muted">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="px-1.5 py-0.5 rounded-md font-semibold p-fg ${p.demo ? 'p-bg border p-border' : 'tint-teal border'}">
+                  #${p.num}
+                </span>
+                <span>${p.demo ? 'Demo' : 'Live'}</span>
+                <span>·</span>
+                <span class="font-mono tabular-nums">${p.time}</span>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button data-copy="${encodeURIComponent(p.zh + '\n' + p.en)}" type="button" class="copy-btn px-2 py-1 rounded-lg p-hover-bg p-muted flex items-center gap-1 transition" title="Copy Chinese and English">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+                  Copy
+                </button>
+                ${!p.demo ? `
+                <button data-detail="${p.num}" type="button" class="detail-btn px-2 py-1 rounded-lg p-hover-bg p-muted transition">
+                  ${showDetail ? 'Hide' : 'Details'}
+                </button>` : ''}
+              </div>
+            </div>
+
+            <!-- Traditional Chinese -->
+            <div class="tint-zh rounded-r-xl px-3 py-2 flex items-start justify-between gap-2">
+              <div class="text-base font-medium leading-snug break-words min-w-0 p-fg">${p.zh}</div>
+              <button data-copy="${encodeURIComponent(p.zh)}" type="button" class="copy-btn shrink-0 px-1.5 py-0.5 rounded text-xs p-muted">ZH</button>
+            </div>
+
+            <!-- English -->
+            <div class="tint-en rounded-r-xl px-3 py-2 space-y-1.5">
+              <div class="flex items-start justify-between gap-2">
+                <div class="text-sm font-medium leading-snug break-words min-w-0 p-fg ${isClamped ? 'line-clamp-2' : ''}">${p.en}</div>
+                <button data-copy="${encodeURIComponent(p.en)}" type="button" class="copy-btn shrink-0 px-1.5 py-0.5 rounded text-xs p-muted">EN</button>
+              </div>
+              ${p.repeatWarning ? `
+                <button data-repeat="${p.num}" type="button" class="repeat-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-full border tint-warn text-xs font-medium p-fg">
+                  <span>⚠ Possible repetition</span>
+                  <span class="underline">${isClamped ? 'Show full' : 'Collapse'}</span>
+                </button>` : ''}
+            </div>
+
+            <!-- Collapsible Technical Footer -->
+            ${showDetail && !p.demo ? `
+              <div class="pt-1 border-t p-border flex flex-wrap gap-x-3 gap-y-1 text-xs font-mono p-muted">
+                <span>seq ${p.seq}</span>
+                <span>${p.capturedMs} ms audio</span>
+                <span>${p.inferMs} ms infer</span>
+                <span>OpenCC s2twp</span>
+              </div>` : ''}
+          </article>`;
+      }).join('');
+
+      feed.innerHTML = headerRow + cardsHtml;
+
+      // Wire card actions
+      feed.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.onclick = () => showToast('Copied to clipboard');
+      });
+      feed.querySelectorAll('.detail-btn').forEach((btn) => {
+        btn.onclick = () => {
+          const id = Number(btn.dataset.detail);
+          if (expandedDetails.has(id)) expandedDetails.delete(id);
+          else expandedDetails.add(id);
+          renderFeed();
+        };
+      });
+      feed.querySelectorAll('.repeat-btn').forEach((btn) => {
+        btn.onclick = () => {
+          const id = Number(btn.dataset.repeat);
+          if (expandedRepeats.has(id)) expandedRepeats.delete(id);
+          else expandedRepeats.add(id);
+          renderFeed();
+        };
+      });
+
+      // Match chat scroll position
+      requestAnimationFrame(() => {
+        feed.scrollTop = newestBottom ? feed.scrollHeight : 0;
+      });
+    }
+
+    function renderDock() {
+      const isSingle = appState === 'single';
+      const isDemo = appState === 'demo';
+      const isListening = appState === 'listening' || appState === 'coldstart' || appState === 'backlog';
+      const isDraining = appState === 'draining';
+
+      // Top status pill
+      const dot = $('status-dot');
+      const statusTxt = $('header-status-text');
+      if (isDemo) {
+        dot.className = 'w-2 h-2 rounded-full p-homebar';
+        statusTxt.textContent = 'Demo · Offline';
+      } else if (isListening) {
+        dot.className = 'w-2 h-2 rounded-full bg-[#be123c]';
+        statusTxt.textContent = 'Local · Mic active';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full p-success-dot';
+        statusTxt.textContent = 'Local · Ready';
+      }
+
+      // Segmented sub-mode toggle
+      const toggleWrap = $('dock-mode-toggle');
+      toggleWrap.style.visibility = isDemo ? 'hidden' : 'visible';
+      $('sub-live').className = !isSingle
+        ? 'px-3 py-1 rounded-lg text-xs font-semibold p-card p-fg shadow-sm border p-border'
+        : 'px-3 py-1 rounded-lg text-xs font-medium p-muted';
+      $('sub-single').className = isSingle
+        ? 'px-3 py-1 rounded-lg text-xs font-semibold p-card p-fg shadow-sm border p-border'
+        : 'px-3 py-1 rounded-lg text-xs font-medium p-muted';
+
+      // Right meta readout
+      const meta = $('dock-meta');
+      if (isDemo) meta.textContent = '3 sample phrases';
+      else if (isSingle) meta.textContent = 'One clip per tap';
+      else if (appState === 'coldstart') meta.textContent = '0:04 / 10:00 · 1/60';
+      else meta.textContent = '0:16 / 10:00 · 10/60';
+
+      // Status strip
+      const strip = $('status-strip');
+      if (isListening) {
+        strip.innerHTML = `
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="relative flex w-2.5 h-2.5 shrink-0">
+              <span class="pulse-ring absolute inline-flex h-full w-full rounded-full bg-[#be123c]"></span>
+              <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#be123c]"></span>
+            </span>
+            <span class="font-medium truncate">${appState === 'coldstart' ? 'Translating segment 1…' : appState === 'backlog' ? 'Translating segment 11…' : 'Listening…'}</span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <div class="flex items-center gap-0.5 h-3.5 p-link">
+              <span class="eq-bar w-0.5 h-3 bg-current rounded-full"></span>
+              <span class="eq-bar w-0.5 h-3.5 bg-current rounded-full"></span>
+              <span class="eq-bar w-0.5 h-2.5 bg-current rounded-full"></span>
+              <span class="eq-bar w-0.5 h-3.5 bg-current rounded-full"></span>
+              <span class="eq-bar w-0.5 h-2 bg-current rounded-full"></span>
+            </div>
+            <span class="p-muted">2 silent skipped</span>
+          </div>`;
+      } else if (isDraining) {
+        strip.innerHTML = `
+          <div class="flex items-center gap-2 p-fg font-medium">
+            <span class="w-2 h-2 rounded-full p-warning-dot animate-pulse"></span>
+            <span>Mic off · finishing segment 11…</span>
+          </div>
+          <span class="p-muted">Draining</span>`;
+      } else if (appState === 'idle') {
+        strip.innerHTML = `
+          <span class="p-muted">Ready · last session translated 10 phrases</span>
+          <span class="p-muted">2 skipped</span>`;
+      } else if (appState === 'hidden') {
+        strip.innerHTML = `<span class="p-muted">Mic released · tap Start to resume</span>`;
+      } else if (isSingle) {
+        strip.innerHTML = `<span class="p-muted">Record one WAV clip, tap Stop to translate</span>`;
+      } else {
+        strip.innerHTML = `<span class="p-muted">Interactive offline preview</span>`;
+      }
+
+      // Primary action button(s)
+      const row = $('action-row');
+      if (isListening) {
+        row.innerHTML = `
+          <button id="primary-btn" type="button" class="btn-stop w-full h-14 rounded-2xl font-semibold text-sm flex items-center justify-center gap-2.5 shadow-md active:scale-[0.99] transition">
+            <svg class="w-4 h-4 fill-current" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>
+            Stop listening
+          </button>`;
+        $('primary-btn').onclick = () => { appState = 'draining'; render(); };
+      } else if (isDraining) {
+        row.innerHTML = `
+          <button disabled type="button" class="flex-1 h-14 rounded-2xl font-semibold text-sm flex items-center justify-center gap-2 p-bg border p-border p-muted">
+            Finishing last clip…
+          </button>
+          <button id="cancel-btn" type="button" class="px-5 h-14 rounded-2xl font-semibold text-sm border p-border p-card p-fg transition">
+            Cancel
+          </button>`;
+        $('cancel-btn').onclick = () => { appState = 'idle'; render(); };
+      } else if (isSingle) {
+        row.innerHTML = `
+          <button id="primary-btn" type="button" class="btn-teal w-full h-14 rounded-2xl font-semibold text-sm flex items-center justify-center gap-2.5 shadow-md active:scale-[0.99] transition">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+            Record single clip
+          </button>`;
+        $('primary-btn').onclick = () => showToast('Single-clip recording started');
+      } else if (isDemo) {
+        row.innerHTML = `
+          <button id="primary-btn" type="button" class="btn-teal w-full h-14 rounded-2xl font-semibold text-sm flex items-center justify-center gap-2 shadow-md transition">
+            Play next demo phrase
+          </button>`;
+        $('primary-btn').onclick = () => showToast('Added offline demo phrase');
+      } else {
+        row.innerHTML = `
+          <button id="primary-btn" type="button" class="btn-teal w-full h-14 rounded-2xl font-semibold text-sm flex items-center justify-center gap-2.5 shadow-md active:scale-[0.99] transition">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+            Start listening
+          </button>`;
+        $('primary-btn').onclick = () => { appState = 'listening'; render(); };
+      }
+
+      // Caption
+      const cap = $('dock-caption');
+      cap.textContent = isDemo
+        ? 'Sample conversation only · mic disabled'
+        : isListening
+          ? 'Automatic utterance segments · not word-by-word'
+          : 'Up to 10 min · 60 segments · audio stays local';
+    }
+
+    function openSheet(open) {
+      $('sheet-backdrop').classList.toggle('hidden', !open);
+      const isDemo = appState === 'demo';
+      $('sheet-mode-local').className = !isDemo
+        ? 'p-3 rounded-2xl border text-left transition tint-teal p-fg'
+        : 'p-3 rounded-2xl border p-border p-bg text-left transition p-fg';
+      $('sheet-mode-demo').className = isDemo
+        ? 'p-3 rounded-2xl border text-left transition tint-teal p-fg'
+        : 'p-3 rounded-2xl border p-border p-bg text-left transition p-fg';
+      $('sheet-order-btn').textContent = newestBottom ? 'Newest at bottom' : 'Newest first';
+      $('sheet-theme-btn').textContent = phoneTheme === 'dark' ? 'Dark' : 'Light';
+      $('sheet-timings-toggle').checked = showAllTimings;
+    }
+
+    function render() {
+      updateStateButtons();
+      renderBanner();
+      renderFeed();
+      renderDock();
+      $('toggle-order-btn').textContent = newestBottom ? 'Order: Newest at bottom' : 'Order: Newest first';
+    }
+
+    // Bind global controls
+    $('plat-ios').onclick = () => setPlatform('ios');
+    $('plat-android').onclick = () => setPlatform('android');
+    $('theme-light').onclick = () => setPhoneTheme('light');
+    $('theme-dark').onclick = () => setPhoneTheme('dark');
+    $('sheet-theme-btn').onclick = () => setPhoneTheme(phoneTheme === 'dark' ? 'light' : 'dark');
+
+    document.querySelectorAll('.state-btn').forEach((btn) => {
+      btn.onclick = () => { appState = btn.dataset.state; render(); };
+    });
+
+    $('sub-live').onclick = () => { appState = 'idle'; render(); };
+    $('sub-single').onclick = () => { appState = 'single'; render(); };
+
+    $('header-status-pill').onclick = () => openSheet(true);
+    $('settings-btn').onclick = () => openSheet(true);
+    $('toggle-sheet-btn').onclick = () => openSheet(true);
+    $('close-sheet-btn').onclick = () => openSheet(false);
+    $('sheet-backdrop').onclick = (e) => {
+      if (e.target === $('sheet-backdrop')) openSheet(false);
+    };
+
+    $('sheet-mode-local').onclick = () => { appState = 'idle'; openSheet(false); render(); };
+    $('sheet-mode-demo').onclick = () => { appState = 'demo'; openSheet(false); render(); };
+    $('recheck-btn').onclick = () => showToast('Backend OK · models ready');
+    $('clear-btn').onclick = () => showToast('Cleared (prototype preview)');
+
+    const toggleOrder = () => {
+      newestBottom = !newestBottom;
+      $('sheet-order-btn').textContent = newestBottom ? 'Newest at bottom' : 'Newest first';
+      render();
+    };
+    $('toggle-order-btn').onclick = toggleOrder;
+    $('sheet-order-btn').onclick = toggleOrder;
+
+    $('sheet-timings-toggle').onchange = (e) => {
+      showAllTimings = e.target.checked;
+      renderFeed();
+    };
+
+    // Initial paint
+    render();
+  </script>
+</body>
+</html>

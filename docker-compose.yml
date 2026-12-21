@@ -1,0 +1,25 @@
+services:
+  backend:
+    build:
+      context: ./backend
+    image: linguatw-backend:local
+    ports:
+      # Loopback only by default; publish to the LAN explicitly if a phone needs it.
+      - "127.0.0.1:8000:8000"
+    environment:
+      LINGUATW_HOST: 0.0.0.0
+      LINGUATW_PORT: "8000"
+      LINGUATW_MODEL_CACHE_DIR: /models
+      LINGUATW_DEVICE: cpu
+    volumes:
+      # Import the cache into this volume once (see README). Keeping weights on
+      # the Docker VM's ext4 filesystem avoids slow mmap reads over the 9p
+      # bind-mount filesystem, which made CPU inference roughly 5x slower.
+      - linguatw-models:/models:ro
+    restart: unless-stopped
+
+volumes:
+  # Created once with `docker volume create linguatw-models` and populated
+  # from the host cache (see README).
+  linguatw-models:
+    external: true

@@ -1,0 +1,9 @@
+# LinguaTW local API — local inference runtime.
+# Installs PyTorch (CPU wheel on Windows), Transformers, and OpenCC so the
+# backend can run Whisper ASR and the zh-TW -> English Marian model locally.
+# Nothing here calls a cloud inference API at runtime.
+-r requirements.txt
+torch==2.16.0
+transformers==5.27.1
+sentencepiece==0.2.3
+opencc==1.4.2

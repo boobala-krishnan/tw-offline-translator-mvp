@@ -1,0 +1,16 @@
+{
+  "name": "LinguaTW — Taiwan Mandarin to English",
+  "short_name": "LinguaTW",
+  "description": "Privacy-focused Taiwan Mandarin (zh-TW) to English speech translator UI with a local inference backend. Demo mode works without a backend.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f1f5fa",
+  "theme_color": "#0b7a6c",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

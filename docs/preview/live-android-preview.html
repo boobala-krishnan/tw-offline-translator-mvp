@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LinguaTW — Android phone preview (Live beta)</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #111827;
+        --card: #1f2937;
+        --text: #f3f4f6;
+        --muted: #9ca3af;
+        --accent: #34d399;
+        --warn: #fbbf24;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 36px 24px 56px;
+        background: radial-gradient(circle at 20% 0%, #1e293b, var(--bg) 55%);
+        color: var(--text);
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      header { max-width: 1280px; margin: 0 auto 28px; }
+      h1 { margin: 0 0 8px; font-size: clamp(22px, 3vw, 32px); letter-spacing: -0.02em; }
+      .sub { margin: 0 0 14px; color: var(--muted); font-size: 15px; line-height: 1.5; }
+      .note {
+        display: inline-block;
+        padding: 10px 14px;
+        border: 1px solid rgba(251, 191, 36, 0.4);
+        background: rgba(251, 191, 36, 0.08);
+        color: #fde68a;
+        border-radius: 10px;
+        font-size: 13.5px;
+        line-height: 1.5;
+        max-width: 960px;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 40px;
+        justify-content: center;
+        align-items: flex-start;
+        max-width: 1440px;
+        margin: 0 auto;
+      }
+      figure { margin: 0; width: 340px; max-width: 100%; }
+      .phone {
+        padding: 12px;
+        border-radius: 42px;
+        background: linear-gradient(145deg, #3f3f46, #18181b 45%, #27272a);
+        box-shadow: 0 30px 60px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+      }
+      .screen {
+        position: relative;
+        border-radius: 31px;
+        overflow: hidden;
+        background: #e9eef5;
+        aspect-ratio: 412 / 915;
+      }
+      .screen img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+      .punch { display: none; }
+      figcaption { margin-top: 18px; font-size: 14px; line-height: 1.5; color: var(--muted); }
+      figcaption strong { display: block; color: var(--text); font-size: 15px; margin-bottom: 4px; }
+      .tag {
+        display: inline-block;
+        margin-bottom: 8px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(52, 211, 153, 0.15);
+        color: var(--accent);
+        font-size: 11.5px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+      .full { max-width: 1240px; margin: 44px auto 0; }
+      .full h2 { font-size: 18px; margin: 0 0 10px; }
+      .full p { color: var(--muted); font-size: 13.5px; margin: 0 0 14px; }
+      .full img {
+        display: block;
+        width: 100%;
+        max-width: 412px;
+        margin: 0 auto;
+        border-radius: 14px;
+        border: 1px solid #374151;
+        background: #e9eef5;
+      }
+      .foot { margin: 36px auto 0; max-width: 1240px; color: #6b7280; font-size: 12.5px; text-align: center; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>LinguaTW on an Android phone — Live (beta)</h1>
+      <p class="sub">
+        Responsive web UI rendered at <strong>412 × 915</strong> CSS px (DPR 2), Android Chrome UA
+        (Pixel 8 / Android 14). Local backend on <code>http://127.0.0.1:8000</code>, Live (beta)
+        flag enabled. This is the responsive web app, not a native APK.
+      </p>
+      <p class="note">
+        Illustrative UI preview: the paired 繁體中文 / English card text in these screenshots comes
+        from mocked <code>/audio</code> responses so the full flow can be shown headlessly. The UI,
+        layout, validation and live queue are real; real Mandarin microphone capture and real
+        inference timing remain to be verified on a device.
+      </p>
+    </header>
+
+    <div class="row">
+      <figure>
+        <div class="phone">
+          <div class="screen">
+            <span class="punch" aria-hidden="true"></span>
+            <img src="android-live-ready.png" alt="Live translation panel ready to start listening" />
+          </div>
+        </div>
+        <figcaption>
+          <span class="tag">1 · Ready</span>
+          <strong>Live (beta) selected</strong>
+          The backend reports models ready; the main action is “Start listening” (up to 10 min ·
+          60 segments) with a clear note that segments are near-live, not word-by-word streaming.
+        </figcaption>
+      </figure>
+
+      <figure>
+        <div class="phone">
+          <div class="screen">
+            <span class="punch" aria-hidden="true"></span>
+            <img src="android-live-listening.png" alt="Live session listening with the first translated card" />
+          </div>
+        </div>
+        <figcaption>
+          <span class="tag">2 · Listening</span>
+          <strong>Mic active + first card</strong>
+          A red top bar shows the microphone is live, with elapsed time and a quick Stop. The panel
+          shows “Listening…”, translated count, and the newest paired card appears below.
+        </figcaption>
+      </figure>
+
+      <figure>
+        <div class="phone">
+          <div class="screen">
+            <span class="punch" aria-hidden="true"></span>
+            <img src="android-live-ended-cards.png" alt="Newest first paired Traditional Chinese and English conversation cards" />
+          </div>
+        </div>
+        <figcaption>
+          <span class="tag">3 · Conversation</span>
+          <strong>Paired zh-TW / English cards</strong>
+          Each segment becomes one numbered card (newest first), with a “Local model · live segment
+          N” label, copy buttons, and its captured duration and local inference time.
+        </figcaption>
+      </figure>
+    </div>
+
+    <section class="full">
+      <h2>Full-page scroll capture (active session)</h2>
+      <p>
+        The entire page at 412 px width with the session in progress, showing the mic bar, mode
+        switches, Live panel, and conversation stack as one continuous scroll.
+      </p>
+      <img src="android-live-session-full.png" alt="Full-page mobile capture of a live session" />
+    </section>
+
+    <p class="foot">
+      Generated from the local dev server on 2026-12-21 · screenshots stored in
+      <code>docs/preview/</code> · mock card text only; real backend health was used.
+    </p>
+  </body>
+</html>

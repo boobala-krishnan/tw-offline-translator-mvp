@@ -1,0 +1,5 @@
+# LinguaTW local API — test, lint, and type-check tooling.
+-r requirements.txt
+pytest==9.2.0
+httpx==0.29.0
+ruff==0.17.8
