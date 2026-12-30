@@ -1,8 +1,8 @@
 # LinguaTW — Architecture Decision Records
 
-[![ADRs](https://img.shields.io/badge/ADRs-6_accepted-blue.svg)](#decision-index) [![License](https://img.shields.io/badge/license-MIT-green.svg)](../../LICENSE) [![Offline-first](https://img.shields.io/badge/offline--first-hard_requirement-critical.svg)](0002-offline-only-model-serving.md) [![Live (beta)](https://img.shields.io/badge/live_beta-flag_off_by_default-orange.svg)](0006-live-translation-client-vad.md)
+[![ADRs](https://img.shields.io/badge/ADRs-7_accepted-blue.svg)](#decision-index) [![License](https://img.shields.io/badge/license-MIT-green.svg)](../../LICENSE) [![Offline-first](https://img.shields.io/badge/offline--first-hard_requirement-critical.svg)](0002-offline-only-model-serving.md) [![Live (beta)](https://img.shields.io/badge/live_beta-flag_off_by_default-orange.svg)](0006-live-translation-client-vad.md)
 
-> Decision log for LinguaTW, a local, privacy-first translator for Taiwan Mandarin (`zh-TW`) speech to English. Six Architecture Decision Records (ADRs), each recording **Context → Decision → Consequences**, so the *why* behind the offline pipeline is not re-litigated from scratch on every change.
+> Decision log for LinguaTW, a local, privacy-first translator for Taiwan Mandarin (`zh-TW`) speech to English. Seven Architecture Decision Records (ADRs), each recording **Context → Decision → Consequences**, so the *why* behind the offline pipeline is not re-litigated from scratch on every change.
 
 ---
 
@@ -51,7 +51,7 @@ This is not a changelog and not marketing copy. It is an **experimentation and c
 
 ## Decision Index
 
-Six accepted records, in order:
+Seven accepted records, in order:
 
 | ADR | Title | Status | Date | The decision in one line |
 |---|---|---|---|---|
@@ -61,6 +61,7 @@ Six accepted records, in order:
 | [0004](0004-android-responsive-web-only.md) | Android support is responsive web + PWA shell only | Accepted (backlog for native) | 2026-12-20 | Mobile-first web UI + production-only PWA shell; no Capacitor/APK and no on-device translation claim |
 | [0005](0005-honest-demo-and-health.md) | Honest demo mode, health states, and non-streaming UX | Accepted | 2026-12-20 | Demo is always labelled canned; `/health` reports truthful per-model readiness; history is in-memory only |
 | [0006](0006-live-translation-client-vad.md) | Live translation with browser-side VAD and sequential `/audio` requests | Accepted (beta, flag off by default) | 2026-12-21 | Browser VAD segments utterances and uploads them sequentially to the existing `/audio`; near-live, not word-by-word streaming |
+| [0007](0007-selectable-asr-engines.md) | Selectable local ASR engines with optional TinyASR | Accepted (TinyASR runtime/assets pending verification) | 2026-12-30 | Keep Whisper as the default behind a shared ASR contract; add optional, explicitly selected TinyASR via a pinned native C ABI, with no silent fallback or implicit downloads |
 
 Each ADR follows the same structure — **Status / Date, Context, Decision, Consequences** — in the linked file.
 
@@ -89,10 +90,11 @@ docs/adr/
 ├── 0003-zh-tw-normalization.md              # OpenCC s2twp after ASR
 ├── 0004-android-responsive-web-only.md      # responsive web + PWA shell only
 ├── 0005-honest-demo-and-health.md           # labelled demo, truthful health
-└── 0006-live-translation-client-vad.md      # Live (beta): browser VAD + sequential /audio
+├── 0006-live-translation-client-vad.md      # Live (beta): browser VAD + sequential /audio
+└── 0007-selectable-asr-engines.md           # selectable ASR engines, optional TinyASR
 ```
 
-Related records live one level up: [`docs/DEVELOPMENT_IMPLEMENTATION.md`](../DEVELOPMENT_IMPLEMENTATION.md) (product/implementation source of truth), [`docs/live-translation-plan-v2.md`](../live-translation-plan-v2.md) (options behind ADR 0006), and [`docs/EVALS.md`](../EVALS.md) (measurement evidence).
+Related records live one level up: [`docs/DEVELOPMENT_IMPLEMENTATION.md`](../DEVELOPMENT_IMPLEMENTATION.md) (product/implementation source of truth), [`docs/live-translation-plan-v2.md`](../live-translation-plan-v2.md) (options behind ADR 0006), [`docs/TINYASR_INTEGRATION_PLAN.md`](../TINYASR_INTEGRATION_PLAN.md) (options and validation behind ADR 0007), and [`docs/EVALS.md`](../EVALS.md) (measurement evidence).
 
 ---
 
@@ -106,7 +108,7 @@ Related records live one level up: [`docs/DEVELOPMENT_IMPLEMENTATION.md`](../DEV
 4. **Add one row to the [Decision Index](#decision-index)** — keep the original title verbatim and mark the status honestly (`Accepted`, `Accepted (beta, …)`, …)
 5. **Supersede, don't rewrite** — to reverse an accepted decision, write a new ADR that links the old one and explains what changed
 
-There is no ADR template file; the six records above are the format to follow.
+There is no ADR template file; the seven records above are the format to follow.
 
 ---
 
@@ -122,8 +124,9 @@ What each decision rests on — and what it explicitly does **not** yet claim:
 | [0004](0004-android-responsive-web-only.md) | Secure-context and `127.0.0.1`-on-phone networking facts documented for browser testing | **Not tested on a physical Android device**; no airplane-mode on-device translation demonstrated |
 | [0005](0005-honest-demo-and-health.md) | Demo phrasebook is mirrored frontend/backend with a drift-failing test; health precedence covered by tests | History persistence is future work and would require explicit user control |
 | [0006](0006-live-translation-client-vad.md) | Automated checks recorded in the ADR (backend/frontend suites, mocked Web Audio and fake APIs) | **Phase 0 latency gate not freshly measured or signed off**; manual real-Mandarin microphone test, ambient-noise behaviour, a 10-minute soak, and a physical-Android pass are still pending |
+| [0007](0007-selectable-asr-engines.md) | Pinned upstream source/model commits, sizes and SHA-256 recorded; baseline tests recorded; ADR 0007 and integration plan written | **Native Rust bridge not yet built** (no local toolchain/Docker daemon at audit); TinyASR zh pack + Silero VAD not yet downloaded; real inference, peak RAM, latency and Taiwan Mandarin accuracy unmeasured |
 
-**Key caveat:** ADR 0006 is *Accepted (beta)*, not *proven on device*. The flag stays off by default until the end-of-speech → card latency gate (p95 ≤ 4.0 s) is measured fresh with real speech and the manual microphone check passes.
+**Key caveats:** ADR 0006 is *Accepted (beta)*, not *proven on device*. The flag stays off by default until the end-of-speech → card latency gate (p95 ≤ 4.0 s) is measured fresh with real speech and the manual microphone check passes. ADR 0007 is *Accepted* as a design, not *proven*: TinyASR must report `runtime_unavailable`/`not_installed` and must not be presented as ready or recommended until its native runtime and assets are built/verified and its Taiwan Mandarin evaluation passes.
 
 ---
 
@@ -131,6 +134,7 @@ What each decision rests on — and what it explicitly does **not** yet claim:
 
 Decisions this log intentionally leaves open, in the order the ADRs queue them:
 
+- **0007 phases 1–8** — shared ASR engine contract with Whisper parity, optional TinyASR native bridge + explicit setup flag, `/models/asr` and `/audio asr_model`, Settings selector, and Taiwan Mandarin evaluation before any TinyASR "recommended" label (see [`docs/TINYASR_INTEGRATION_PLAN.md`](../TINYASR_INTEGRATION_PLAN.md))
 - **0006 follow-up** — fresh end-of-speech → card latency measurement on real Mandarin speech, plus the manual microphone/noise/soak checks, before `VITE_LINGUATW_LIVE_MODE` defaults to on
 - **0004 backlog (Phase 4)** — choose an on-device inference runtime (native bindings vs WASM) from measurements, app-private model storage, then a signed APK/AAB verified in airplane mode
 - **0005 follow-up** — persistent history only with explicit user control; today it is tab-memory only
