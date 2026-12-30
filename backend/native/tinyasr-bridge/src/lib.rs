@@ -13,7 +13,7 @@
 //! All strings are UTF-8. Errors are written to the caller's `err` buffer and
 //! never abort the process. No network access occurs in this crate.
 
-use std::ffi::{CStr, CString};
+use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -72,8 +72,8 @@ pub unsafe extern "C" fn ltw_tinyasr_load_file(
     threads: u32,
     err: *mut c_char,
     err_len: usize,
-) -> *mut BridgeModels {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Result<*mut BridgeModels, String> {
+) -> *mut c_void {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<*mut c_void, String> {
         if tinyasr::version() != UPSTREAM_API_VERSION {
             return Err(format!(
                 "unsupported tinyasr API version {} (expected {})",
@@ -92,7 +92,7 @@ pub unsafe extern "C" fn ltw_tinyasr_load_file(
         let mut models = Models::load_file(Path::new(asr), Path::new(vad))
             .map_err(|reason| format!("model load failed: {reason}"))?;
         models.set_threads(threads as usize);
-        Ok(Box::into_raw(Box::new(BridgeModels { models })))
+        Ok(Box::into_raw(Box::new(BridgeModels { models })) as *mut c_void)
     }));
 
     match result {
@@ -110,7 +110,7 @@ pub unsafe extern "C" fn ltw_tinyasr_load_file(
 
 #[no_mangle]
 pub unsafe extern "C" fn ltw_tinyasr_transcribe(
-    models: *mut BridgeModels,
+    models: *mut c_void,
     lang: *const c_char,
     beam: u32,
     pcm: *const f32,
@@ -119,7 +119,7 @@ pub unsafe extern "C" fn ltw_tinyasr_transcribe(
     err_len: usize,
 ) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<CString, String> {
-        let models = models
+        let models = (models as *mut BridgeModels)
             .as_ref()
             .ok_or_else(|| "models are not loaded".to_string())?;
         let lang = read_utf8(lang, "language")?;
@@ -172,8 +172,8 @@ pub unsafe extern "C" fn ltw_tinyasr_free_string(text: *mut c_char) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ltw_tinyasr_free(models: *mut BridgeModels) {
+pub unsafe extern "C" fn ltw_tinyasr_free(models: *mut c_void) {
     if !models.is_null() {
-        drop(Box::from_raw(models));
+        drop(Box::from_raw(models as *mut BridgeModels));
     }
 }

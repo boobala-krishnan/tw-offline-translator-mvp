@@ -1,6 +1,6 @@
 # TinyASR Integration Plan — Selectable Local ASR Engines
 
-Status: **Phases 0–2 implemented (real TinyASR build/download/smoke pending); Phases 3–8 pending.** Decision record:
+Status: **Phases 0–2 implemented; real TinyASR build, asset install, and Linux smoke verified (2026-12-30); Phases 3–8 pending.** Decision record:
 [`docs/adr/0007-selectable-asr-engines.md`](adr/0007-selectable-asr-engines.md).
 
 This document records the Phase 0 baseline, the verified TinyASR facts, the chosen architecture and
@@ -313,16 +313,57 @@ third-party notices/attribution file. Add the ADR 0007 index entries (done in Ph
   SHA-256 before decompressing, enforces a 512 MiB decompressed safety cap, stages into a temp
   directory, writes `manifest.json` (source URLs, sizes, checksums, licence notice), atomically
   replaces `<cache>/tinyasr/<revision>/`, cleans partial files on error, deep-verifies and skips
-  repeat runs. No assets were downloaded and no bridge was built during implementation.
+  repeat runs.
 - Registered TinyASR in the default ASR registry alongside Whisper; `whisper-small` remains the
   default and `/health` still reports only the default Whisper status. No API schema, `/audio`
   selection, `/models/asr`, frontend, or OpenAPI changes in this phase.
 - Verified: backend **125 passed** (109 prior + 16 new TinyASR/registry tests), Ruff clean.
-  On this host `tinyasr-zh-traditional` reports `runtime_unavailable` with an empty cache
-  (`installed=false`), never `ready`; no weights or binaries were fetched.
-- Still unverified: compiling/running the Rust bridge (no Rust/MSVC toolchain; Docker daemon not
-  running), real asset download and TinyASR inference, cold load/latency/peak RAM, and Taiwan
-  Mandarin accuracy. These require the user's explicit toolchain/build and download approval.
+  With an empty cache `tinyasr-zh-traditional` reports `runtime_unavailable` (`installed=false`),
+  never `ready`; unit tests use fake bridges/assets only.
+
+#### Real smoke verification (2026-12-30, user-approved)
+
+After explicit user approval for the toolchain build and pinned asset download:
+
+- **Toolchain finding.** The pinned upstream uses unstable x86 target features (AVX-512/AVX-VNNI),
+  so stable Rust 1.85 fails with 178 errors. `Dockerfile` and `Dockerfile.windows` now use
+  `rust:1.101-bookworm` plus pinned `nightly-2026-12-29`; both build cleanly with no warnings after
+  switching the C ABI handle to `*mut c_void`. Docker outputs are ignored build artifacts:
+  `libtinyasr_bridge.so` (1,285,624 bytes, Linux x86_64) and cross-compiled `tinyasr_bridge.dll`
+  (1,248,256 bytes, Windows x86_64, MinGW static CRT).
+- **Host policy limitation.** On this Windows host, `ctypes.CDLL` rejects the locally built DLL
+  with `OSError: [WinError 4551] An Application Control policy has blocked this file` (including
+  when copied to a temp directory). The real smoke therefore ran through the actual backend
+  `Settings.from_env()` / `ModelManager` / `TinyAsrEngine` code in a Linux container with the
+  Docker-built `.so`, the host model cache mounted read-only, and `HF_HUB_OFFLINE=1`,
+  `TRANSFORMERS_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`. Windows DLL loading remains untested on a
+  policy-permitting host.
+- **Asset installation verified.** `python -m linguatw.setup_models --with-tinyasr` downloaded and
+  verified both pinned files (compressed sizes and SHA-256 matched the manifest constants):
+  - `zh.tzf.gz` 37,248,428 bytes → `zh.tzf` 49,852,403 bytes, SHA-256
+    `77e634e6b16298862169df056b9f279dc9d4fd13f982eccc4f690c86a35e1bdd`.
+  - `silero_vad.onnx.gz` 1,936,861 bytes → `silero_vad.onnx` 2,204,103 bytes, SHA-256
+    `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`.
+  - Installed assets total 52,056,506 bytes (~49.6 MiB) plus `manifest.json` (1,453 bytes).
+    A repeat install deep-verified both files, skipped with `[skip]`, and left no staging directories.
+- **Real inference measurements.** Runtime: Docker Desktop WSL2 Linux (glibc 2.41), Python 3.12.16,
+  Intel Core Ultra 5 226V, 8 logical CPUs; TinyASR `threads=1`, `beam=4`, language `zh-Hant`,
+  bridge ABI 1 / upstream API 10. Audio: 10 CC0 clips (`OpenFormosa/common_voice_25_zh-TW`,
+  `test` split) converted from MP3 to 16 kHz mono 16-bit PCM WAV, 46.428 s total (2.99–7.74 s each).
+  - Cold load **0.589 s**; reload via a fresh manager **0.518 s** and reproduced the first transcript.
+  - First-pass mean latency **0.257 s** (0.176–0.367 s), mean RTF **0.0566** (0.0474–0.0681),
+    about 17.7× real time on one thread.
+  - 3 warm repeats of clip 0: 0.25 s each, identical transcript; 1 s silence returned `""` in 0.001 s.
+  - Process RSS: baseline 35.6 MB → after load 102.2 MB → before unload 121.7 MB; peak RSS
+    **129.1 MB** (whole Python process including backend/pydantic).
+  - Preliminary accuracy: mean per-clip CER **9.0%** (pooled 6 edits / 83 reference characters =
+    7.2%), 5/10 exact after stripping whitespace/punctuation. This small 10-clip smoke is **not**
+    the Phase 6 Taiwan Mandarin evaluation and does not establish accent/noise/code-switch accuracy.
+  - Offline verification: after rebuilding both libraries from the final warning-free source, a
+    repeat 10-clip smoke with Docker `--network none` reproduced the exact same 10 transcripts and
+    mean CER 9.0% (`--with-tinyasr` was not run). TinyASR inference made no network calls; all model
+    files came from the mounted read-only local cache. Reported timings and RSS above are from the
+    first uncontended run; load/latency vary with host load.
 
 ---
 
@@ -332,7 +373,7 @@ third-party notices/attribution file. Add the ADR 0007 index entries (done in Ph
 |---|---|---|
 | 0 | Audit, baseline, TinyASR/licence research, ADR 0007, this plan, ADR index | **Done**; stop for user review/commit |
 | 1 | ASR abstraction (`AsrEngine`, registry, Whisper adapter) + tests; Whisper parity; default unchanged | **Done**; 109 backend tests passed, Ruff clean; stop for review/commit |
-| 2 | TinyASR bridge crate + setup assets/`--with-tinyasr` + `TinyAsrEngine` (C ABI, local files, errors, lifecycle) + tests; real smoke only if toolchain + approved download available | **Implemented**; 125 backend tests passed, Ruff clean; real bridge build/download/smoke pending approval; stop for review/commit |
+| 2 | TinyASR bridge crate + setup assets/`--with-tinyasr` + `TinyAsrEngine` (C ABI, local files, errors, lifecycle) + tests; real smoke only if toolchain + approved download available | **Implemented and smoke-verified on Linux**; 125 backend tests passed, Ruff clean; real Linux `.so` build, verified asset install, 10-clip smoke with measured CER/latency/RSS recorded above; Windows DLL built but host policy blocks loading; stop for review/commit |
 | 3 | API selection (`asr_model`), `/models/asr`, response metadata, `/health` compatibility, OpenAPI/tests | 422/503/500 mapping, default parity, no downloads, no path leakage; stop for review/commit |
 | 4 | Setup flag + checksum/atomic install/repeatability + docs for uninstall + tests | Explicit opt-in, integrity, offline-lock; stop for review/commit |
 | 5 | Frontend model list/selector/status/metadata/error handling + tests | Settings, cards, no fallback, old-backend handling, mobile/a11y; stop for review/commit |
@@ -342,21 +383,25 @@ third-party notices/attribution file. Add the ADR 0007 index entries (done in Ph
 
 ## 5. Risks and open items
 
-1. **Native build availability (blocking real TinyASR verification).** No Rust/C toolchain or running
-   Docker daemon on the build host at audit time. Need a build environment (install Rust + MSVC or
-   start Docker Desktop / use a Linux Docker builder) to compile the pinned bridge. Without it the
-   adapter is real but can only be tested with a fake native wrapper; real TinyASR smoke waits.
-2. **Explicit approval to download model assets.** Phase 2 real verification needs the zh pack + VAD
-   (~39.2 MB compressed) downloaded from Hugging Face. No weights were downloaded in Phase 0; do not
-   download without user approval.
+1. **Native build availability (resolved for Linux smoke; Windows load blocked on this host).**
+   The pinned upstream requires nightly Rust (stable 1.85 fails on unstable AVX-512/AVX-VNNI target
+   features). Docker builds with pinned `nightly-2026-12-29` produced a working Linux `.so` and a
+   cross-compiled Windows DLL. This host's Application Control policy blocks loading the DLL
+   (`WinError 4551`), so Windows runtime loading still needs verification on a permissive host;
+   serving hosts without a built bridge continue to report `runtime_unavailable`.
+2. **Explicit approval to download model assets (granted and exercised 2026-12-30).** The zh pack +
+   VAD were downloaded and checksum-verified through the explicit `--with-tinyasr` path only; serving
+   remains network-free and offline-locked.
 3. **Licence recency / legal review.** Apache-2.0 relicense is one day old at audit; no tagged release;
    PyPI binding remains GPL-3.0-or-later; YODAS v3 attribution. Obtain legal review before
    redistribution; include notices if shipping native binary.
 4. **Taiwan Mandarin accuracy unknown.** Upstream Chinese benchmark does not establish Taiwan accents,
-   vocabulary or noise performance; evaluation gate required before any "recommended" label.
-5. **Memory/size claims unverified.** ~120 MiB RAM is upstream; compressed download ≠ installed
-   footprint or peak RAM. Measure cold load, warm latency, peak RSS on this host before displaying
-   measured values; until then label as estimate.
+   vocabulary or noise performance; evaluation gate required before any "recommended" label. The
+   10-clip Common Voice smoke (mean CER 9.0%) is preliminary only.
+5. **Memory/size claims (preliminary local measurement).** Compressed download is 39,185,289 bytes
+   (~37.4 MiB), installed assets are 52,056,506 bytes (~49.6 MiB), and measured process peak RSS was
+   129.1 MB on one host/clip set (steady ~121.7 MB before unload). Keep upstream estimates labelled
+   and treat these as preliminary until Phase 6 measures more broadly.
 6. **One-active-engine switching.** Must avoid double-load races, handle concurrent requests, and
    ensure unload/reload semantics are testable with fakes; measure memory to confirm benefit.
 7. **Native bridge maintenance.** Thin wrapper around pinned C ABI; upstream has no release tags and
@@ -377,4 +422,5 @@ third-party notices/attribution file. Add the ADR 0007 index entries (done in Ph
   Phase 1.
 - **Before Phase 2 real verification (if pursuing):** user approves (a) building the Rust bridge
   (toolchain/Docker) and (b) downloading the pinned TinyASR zh pack + Silero VAD from Hugging Face for
-  local smoke testing. Until then, TinyASR remains an implemented adapter that reports unavailable.
+  local smoke testing. **Approved and exercised 2026-12-30** (results above). Any future redistributable
+  binary or bundled asset still requires legal/licence review; no weights or binaries are committed.

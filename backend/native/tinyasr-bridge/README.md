@@ -5,9 +5,11 @@ Thin C ABI `cdylib` around the pinned upstream TinyASR Rust core
 API version 10). Built **explicitly** from source; never built or downloaded by
 the serving backend.
 
-## Build (explicit, requires Rust 1.85+ with a C linker and network access for the pinned git dependency)
+## Build (explicit, requires nightly Rust with a C linker and network access for the pinned git dependency)
 
-From `backend/`:
+The pinned upstream uses unstable x86 target features (AVX-512/AVX-VNNI
+intrinsics), so stable Rust does not compile it. The Dockerfile pins
+`nightly-2026-12-29`. From `backend/` with that nightly toolchain selected:
 
 ```bash
 cd native/tinyasr-bridge
@@ -23,11 +25,18 @@ The library is written to `native/tinyasr-bridge/target/release/`:
 The backend finds it there by default, or through `LINGUATW_TINYASR_LIBRARY`
 (a file or directory).
 
-Docker (BuildKit) alternative, writing the Linux library into the same directory:
+Docker (BuildKit) alternatives, writing the library into the same directory:
 
 ```bash
+# Linux x86_64 (rust:1.101-bookworm + nightly-2026-12-29)
 docker build --output type=local,dest=target/release .
+
+# Windows x86_64 cross-compile (MinGW, static CRT) -> tinyasr_bridge.dll
+docker build -f Dockerfile.windows --output type=local,dest=target/release .
 ```
+
+Build outputs are ignored by git (`target/`). The serving backend never builds
+or downloads the bridge.
 
 ## Runtime assets
 

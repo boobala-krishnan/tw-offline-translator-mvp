@@ -125,11 +125,16 @@ and honest readiness/error states in Settings & Privacy and in result cards.
   Working tree clean at commit `e0ed976`.
 - Upstream facts verified by direct API/raw reads of GitHub and Hugging Face on 2026-12-30 (pinned SHAs
   above) and by inspecting the PyPI 0.2.0 sdist metadata/notices.
-- **Not yet verified:** building the Rust bridge (no Rust/MSVC toolchain on the build host; Docker
-  daemon not running at audit time); downloading the zh pack + VAD (requires explicit approval; no
-  model weights were downloaded); real TinyASR inference, cold-load time, warm latency, peak RAM,
-  Taiwan Mandarin CER, and noisy/microphone behaviour. Until those run, TinyASR must report
-  `runtime_unavailable`/`not_installed` and the UI must not present it as ready or recommended.
+- Phase 2 real smoke (2026-12-30, after explicit approval): the pinned bridge built with Docker
+  (`nightly-2026-12-29`) as a Linux `.so` and cross-compiled Windows DLL; `setup_models --with-tinyasr`
+  downloaded and checksum-verified the zh pack + VAD; the actual backend adapter in a Linux container
+  transcribed 10 CC0 Taiwan Mandarin Common Voice clips with measured cold load, latency/RTF, and
+  peak RSS (see `docs/TINYASR_INTEGRATION_PLAN.md`). The host's Application Control policy blocked
+  loading the Windows DLL (`WinError 4551`), so Windows native loading is still unverified.
+- **Still not verified:** broad Taiwan Mandarin accuracy across accents/noise/code-switching and
+  microphone conditions (Phase 6), and real Windows-host loading. While uninstalled or without a
+  usable bridge, TinyASR must report `runtime_unavailable`/`not_installed`; the UI must not present it
+  as ready or recommended before the evaluation gate.
 
 ## Consequences
 
