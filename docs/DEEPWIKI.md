@@ -166,6 +166,67 @@ environment. Tests inject `Settings` objects, fake managers and fake converters 
 - `device.requested` echoes the setting; `device.resolved` tries CUDA via PyTorch when requested and falls
   back to `cpu`.
 - Health responses contain no filesystem paths, environment values or credentials.
+- `/health` keeps reporting the default Whisper model in `models.asr`; optional TinyASR readiness is
+  exposed by `GET /models/asr` (below).
+
+`GET /models/asr` → `AsrModelsResponse` (metadata and readiness only):
+
+```json
+{
+  "default": "whisper-small",
+  "engines": [
+    {
+      "id": "whisper-small",
+      "name": "Whisper Small",
+      "family": "Whisper",
+      "runtime": "PyTorch + Transformers",
+      "language": "zh (Mandarin), converted to zh-TW with OpenCC s2twp",
+      "script": "Traditional Chinese (Taiwan) after normalization",
+      "offline": true,
+      "download_bytes": 966995080,
+      "download_label": "~967 MB model weights (plus tokenizer/config files)",
+      "ram_note": "Not measured locally; RAM depends on runtime and device.",
+      "source": "openai/whisper-small@973afd24965f72e36ca33b3055d56a652f456b4d",
+      "license": "Apache-2.0",
+      "attribution": "OpenAI Whisper",
+      "installed": true,
+      "dependencies_available": true,
+      "loaded": false,
+      "ready": true,
+      "state": "ready",
+      "setup": "python -m linguatw.setup_models"
+    },
+    {
+      "id": "tinyasr-zh-traditional",
+      "name": "TinyASR Chinese (Traditional)",
+      "family": "TinyASR (Zipformer INT4)",
+      "runtime": "TinyASR native library (pinned C API)",
+      "language": "zh-Hant (Mandarin; preliminary Taiwan Mandarin smoke only)",
+      "script": "Traditional Chinese",
+      "offline": true,
+      "download_bytes": 39185289,
+      "download_label": "~37.4 MiB compressed (zh pack 35.5 MiB + Silero VAD 1.85 MiB)",
+      "ram_note": "Observed ~129 MB peak process RSS in a 10-clip Linux container smoke (includes Python backend); upstream estimate ~120 MiB.",
+      "source": "TelegramMessenger/TinyASR@0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239 models/zh.tzf.gz + models/silero_vad.onnx.gz",
+      "license": "TinyASR engine and models: Apache-2.0; Silero VAD: MIT; trained primarily on YODAS v3 (CC BY 3.0; see the dataset card for per-source attribution).",
+      "attribution": "TinyASR (dkaraush/tinyasr), TelegramMessenger/TinyASR, Silero VAD, YODAS v3",
+      "installed": false,
+      "dependencies_available": true,
+      "loaded": false,
+      "ready": false,
+      "state": "not_installed",
+      "setup": "python -m linguatw.setup_models --with-tinyasr"
+    }
+  ]
+}
+```
+
+- Discovery never constructs or loads model engines and never downloads weights: it checks the local
+  cache (`installed`), probes the runtime (PyTorch imports or the built TinyASR bridge), and reports
+  whether that engine is the currently `loaded` one.
+- `state` uses the same `runtime_unavailable` > `not_installed` > `ready` precedence as `/health`.
+  `download_bytes` is the verified compressed asset size; `ram_note` labels local measurements versus
+  upstream estimates; responses contain no filesystem paths.
 
 ### 3.3 HTTP API
 
@@ -205,15 +266,24 @@ errors return `422 invalid_request` without echoing the submitted text. Missing/
 
 #### `POST /audio`
 
-Multipart form upload with a single required file field named `file`, plus two optional live fields:
-`client_segment_id` (`^[A-Za-z0-9_-]{1,64}$`) and `sequence` (integer `0–100000`). The fields must be
-supplied together or both omitted; partial pairs, invalid IDs, and out-of-range sequences return
-`422 invalid_request` before reading the audio. Single-clip callers omit both. The built-in recorders send
-`linguatw-recording.wav` (Single clip) or `linguatw-live-<sequence>.wav` (Live) with type `audio/wav`.
+Multipart form upload with a required file field named `file`, two optional live fields, and an optional
+ASR engine selector:
+
+- `client_segment_id` (`^[A-Za-z0-9_-]{1,64}$`) and `sequence` (integer `0–100000`) must be supplied
+  together or both omitted; partial pairs, invalid IDs, and out-of-range sequences return
+  `422 invalid_request` before reading the audio. Single-clip callers omit both. The built-in recorders
+  send `linguatw-recording.wav` (Single clip) or `linguatw-live-<sequence>.wav` (Live) with type
+  `audio/wav`.
+- `asr_model` selects a registered local engine (`whisper-small`, `tinyasr-zh-traditional`). Omitted,
+  blank, or whitespace-only values use the default `whisper-small`. Values are trimmed and must match
+  `^[a-z0-9][a-z0-9-]{0,63}$` and a registered ID; unknown or malformed values return
+  `422 unknown_asr_model` before audio validation, without echoing the submitted value. The backend
+  never silently falls back to another engine: unavailable selections return `503` (`model_not_installed`,
+  `runtime_unavailable`, or `model_load_failed`) with setup hints; only one ASR engine stays loaded.
 
 Processing order in `main.py` / `services/pipeline.py`:
 
-1. Validate the paired live fields, then close the upload on validation errors.
+1. Validate the paired live fields, then resolve/validate `asr_model`, closing the upload on errors.
 2. Declared MIME type must be one of `audio/wav`, `audio/x-wav`, `audio/wave`, `audio/vnd.wave`
    (case-insensitive, parameters stripped), else `415 unsupported_media_type` (file closed).
 3. Body is read in 1 MiB chunks up to `max_audio_bytes`; exceeding it aborts with `413 audio_too_large`.
@@ -223,26 +293,34 @@ Processing order in `main.py` / `services/pipeline.py`:
    downmixes and linearly resamples to `target_sample_rate` (16 kHz). Failures are `400 invalid_audio`,
    `400 audio_too_short`, `400 audio_too_long`. A second disconnect check runs before inference starts.
 5. If peak absolute amplitude < `1e-4`, return `422 no_speech` before touching any model.
-6. Lazy-load ASR (`ModelManager.get_asr`), acquire the single ASR engine lock within
-   `asr_lock_timeout_s` (or fail with `503 backend_busy`), and transcribe with `language="zh"`,
-   `task="transcribe"`.
+6. Lazy-load the selected ASR engine (`ModelManager.get_asr(engine_id)`; Whisper defaults to
+   `language="zh"`, `task="transcribe"`, TinyASR to `zh-Hant` local files), acquire the single ASR
+   engine lock within `asr_lock_timeout_s` (or fail with `503 backend_busy`), and transcribe. A load
+   failure returns `503 model_load_failed`; an inference exception or invalid output returns
+   `500 inference_failed` (retryable).
 7. Convert transcript with OpenCC `s2twp` when available. If the result has no Unicode letter/digit,
    return `422 no_speech`.
-8. Lazy-load the translator, translate, reject empty output with `500 inference_failed`.
+8. Lazy-load the translator (independent of ASR selection), translate, reject empty output with
+   `500 inference_failed`.
 9. Return `AudioResponse`, echoing `client_segment_id` and `sequence` (both `null` when omitted):
 
 ```json
 {"mode":"local","transcript_zh_tw":"整理裡面的聲音與字幕",
  "translation_en":"Organize the sounds and subtitles inside",
- "asr_model":"openai/whisper-small","translation_model":"agentlans/zhtw-en",
+ "asr_model":"openai/whisper-small","asr_engine":"whisper-small",
+ "asr_engine_name":"Whisper Small","asr_runtime":"PyTorch + Transformers",
+ "translation_model":"agentlans/zhtw-en",
  "audio_duration_ms":3360,"traditional_conversion":"opencc-s2twp",
  "timing_ms":{"decode":3,"asr":1628,"translation":206,"total":5886},
  "client_segment_id":null,"sequence":null}
 ```
 
 Echo fields are for client ordering/sanity checks only: the server keeps no session state and does not
-deduplicate retries. `traditional_conversion` is `"opencc-s2twp"` or `"none"`. `audio_duration_ms` is the
-decoded source duration. `timing_ms.total` includes model loading on the first request after startup.
+deduplicate retries. `asr_model` echoes the selected engine's underlying model/asset ID
+(`openai/whisper-small` for Whisper default, `TelegramMessenger/TinyASR` for TinyASR);
+`asr_engine` is the stable registry ID and `asr_engine_name`/`asr_runtime` are its display metadata.
+`traditional_conversion` is `"opencc-s2twp"` or `"none"`. `audio_duration_ms` is the decoded source
+duration. `timing_ms.total` includes model loading on the first request after startup.
 
 #### Error envelope
 
@@ -259,7 +337,8 @@ All application and framework errors use:
 | 400 | `audio_too_long` | Duration > 30 s (default) | true |
 | 413 | `audio_too_large` | Upload > 10 MB (default) | false |
 | 415 | `unsupported_media_type` | Declared MIME type not WAV | false |
-| 422 | `invalid_request` | Pydantic/body validation (missing field, blank text, too long, bad index, live fields unpaired/bad ID/out-of-range sequence) | false |
+| 422 | `invalid_request` | Pydantic/body validation (missing field, blank text, too long, bad index, live fields unpaired/bad ID/out-of-range sequence, malformed form field) | false |
+| 422 | `unknown_asr_model` | `asr_model` is not a registered engine ID (message never echoes the input) | false |
 | 422 | `no_speech` | Digital silence, empty ASR transcript, or transcript without letters/digits | true |
 | 499 | `client_disconnected` | Caller disconnected before decoding/inference started | true |
 | 500 | `inference_failed` | Model call raised or returned empty output | true |
@@ -267,9 +346,9 @@ All application and framework errors use:
 | 404 | `not_found` | Unknown route, including `/docs` and `/redoc` | false |
 | 405 | `method_not_allowed` | Wrong HTTP method on an existing route | false |
 | 503 | `backend_busy` | Another ASR call held the engine lock for `asr_lock_timeout_s` | true |
-| 503 | `model_not_installed` | Required cache files missing for the pinned revision | false |
-| 503 | `runtime_unavailable` | Runtime import probe failed | false |
-| 503 | `model_load_failed` | Engine `load()` raised (corrupt cache, OOM, device issue) | false |
+| 503 | `model_not_installed` | Required cache files for the selected engine are missing for the pinned revision/assets | false |
+| 503 | `runtime_unavailable` | Runtime import probe failed (PyTorch stack or TinyASR native bridge) | false |
+| 503 | `model_load_failed` | Selected engine `load()` raised (corrupt cache, OOM, device issue) | false |
 | other | `http_error` | Other Starlette HTTP errors | false |
 
 The frontend validates/parses this shape (`web/src/api/client.ts`), maps network failures to
@@ -280,21 +359,31 @@ to `not_found`.
 
 - `is_model_installed(kind, cache_dir, model_id, revision)` checks the local Hugging Face hub cache
   layout (`<cache>/hub`) via `try_to_load_from_cache`; no network.
-- `ModelManager` loads each engine at most once using per-engine locks and double-checked state. Load
-  failures become `model_load_failed`; readiness is re-checked before loading (`_require_ready`). Engines
-  are `LocalWhisperAsr` (`AutoProcessor` + `WhisperForConditionalGeneration`) and `LocalMarianTranslator`
-  (`AutoTokenizer` + `AutoModelForSeq2SeqLM`), both imported lazily inside `load()`, moved to the resolved
-  device, set to eval mode, and run under `torch.inference_mode()`. Marian uses `num_beams` from the
-  model's generation config (fallback 4). `LocalWhisperAsr.transcribe()` serialises generation with a
-  `threading.Lock` acquired with `asr_lock_timeout_s` (default 5 s) and raises `503 backend_busy` on
-  timeout; `LocalMarianTranslator.translate()` holds its own lock. Heavy libraries are imported only
-  inside engines so the core API and 101 unit tests run without PyTorch.
+- `AsrEngineRegistry` maps stable IDs to descriptors (`whisper-small` default, optional
+  `tinyasr-zh-traditional`) carrying metadata, factories, and install/runtime hooks. Unknown IDs raise
+  `422 unknown_asr_model` from `resolve()`; `get()` enforces the ID pattern and treats blank as default.
+- `ModelManager` keeps at most one active ASR engine with a lock and double-checked state; switching
+  drops the previous engine before loading the selected one, and a failed load leaves no active ASR
+  (`model_load_failed`, retryable by a later request). Readiness is re-checked before loading. Engines are
+  `WhisperAsrEngine` (`AutoProcessor` + `WhisperForConditionalGeneration`, alias `LocalWhisperAsr`),
+  `TinyAsrEngine` (local `.tzf` + Silero VAD via the pinned native bridge), and `LocalMarianTranslator`
+  (`AutoTokenizer` + `AutoModelForSeq2SeqLM`); heavy libraries are imported lazily inside `load()`, moved
+  to the resolved device, set to eval mode, and run under `torch.inference_mode()`. Marian uses
+  `num_beams` from the model's generation config (fallback 4). ASR adapters serialise inference with a
+  `threading.Lock` acquired with `asr_lock_timeout_s` (default 5 s) and raise `503 backend_busy` on
+  timeout; `LocalMarianTranslator.translate()` holds its own lock. The core API and 152 unit tests run
+  without PyTorch or model weights.
+- `ModelManager.list_asr_models()` (used by `GET /models/asr`) combines registry metadata with
+  `_asr_status()` per engine (`installed` cache check, runtime probe, active `loaded` flag, state
+  precedence) without constructing engines or touching the network.
 - `python -m linguatw.setup_models [--cache-dir PATH]` is the only network command. It clears
   `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE`, sets `HF_HOME`, downloads the allow-listed files for each pinned
-  revision with `snapshot_download`, and prints `[ok]`/`[missing]` per model. Exit code 1 if anything fails
+  revision with `snapshot_download`, and prints `[ok]`/`[missing]` per model. `--with-tinyasr` explicitly
+  installs the pinned TinyASR zh pack + Silero VAD (compressed size/SHA-256 verified, decompressed to
+  `<cache>/tinyasr/<revision>/`); the default setup never downloads TinyASR. Exit code 1 if anything fails
   or required files are missing.
 - First request after startup loads the required model(s); the UI warns this can take several seconds on
-  CPU. Models remain loaded for the process lifetime.
+  CPU. Models remain loaded for the process lifetime (TinyASR unloads the previous ASR when selected).
 
 ## 4. Frontend
 
@@ -437,14 +526,16 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
 
 ## 6. Testing strategy
 
-- **Backend (`backend/tests/`, 101 tests):** runs without weights or PyTorch. `FakeManager`/fake engines
+- **Backend (`backend/tests/`, 152 tests):** runs without weights or PyTorch. `FakeManager`/fake engines
   verify `/health` state precedence, lazy load-once behavior, model cache checks with monkeypatched cache
-  helpers, offline environment flags, error mappings, WAV decoding/resampling edge cases, upload size/
-  MIME/duration limits, silence gate ordering (`no_speech` before ASR for digital silence; quiet audible
-  signal still reaches ASR), `/translate` validation, `/demo` wrapping and honesty, CORS defaults, docs
-  disabled, structured 404/405 errors, live paired-field validation/echo and nullable defaults, distinct
-  `no_speech` vs validation `422` codes, ASR lock timeout → `503 backend_busy`, disconnect → `499
-  client_disconnected`, and that logs/responses do not leak content. See `docs/EVALS.md`.
+  helpers, offline environment flags, error mappings, ASR registry/discovery metadata (no model loads,
+  downloads or path leakage), explicit `asr_model` selection/default parity/no silent fallback, WAV
+  decoding/resampling edge cases, upload size/MIME/duration limits, silence gate ordering (`no_speech`
+  before ASR for digital silence; quiet audible signal still reaches ASR), `/translate` validation and
+  ASR independence, `/demo` wrapping and honesty, CORS defaults, docs disabled, OpenAPI fields, structured
+  404/405 errors, live paired-field validation/echo and nullable defaults, distinct `no_speech` vs
+  validation `422` codes, ASR lock timeout → `503 backend_busy`, disconnect → `499 client_disconnected`,
+  and that logs/responses do not leak content. See `docs/EVALS.md`.
 - **Frontend (`web/src/**/*.test.*`, 9 files / 128 tests):** Vitest + jsdom + Testing Library covering WAV
   encode/resample and recorder guards; VAD boundaries, pre-roll, soft/hard caps and stop flush/discard;
   live capture startup ordering, worklet frames, 48 kHz→16 kHz resampling, mic end, cancel and cleanup

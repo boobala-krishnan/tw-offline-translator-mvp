@@ -305,8 +305,9 @@ Base URL default `http://127.0.0.1:8000`.
 
 | Method & path | Purpose |
 |---|---|
-| `GET /health` | Service/model/runtime/device readiness (`ok` or `degraded`); never returns paths or secrets. |
-| `POST /audio` | `multipart/form-data` field `file` = 16-bit PCM WAV (mono/stereo, 0.25–30 s, ≤ 10 MB), plus optional **paired** `client_segment_id` (`^[A-Za-z0-9_-]{1,64}$`) and `sequence` (0–100000). Returns transcript, translation, model IDs, durations/timings and nullable echoed live fields. One ASR call at a time (`503 backend_busy` on lock timeout; `499 client_disconnected` for cancelled callers; `422 no_speech` distinct from `422 invalid_request`). |
+| `GET /health` | Service/model/runtime/device readiness (`ok` or `degraded`); `models.asr` reports the default Whisper engine; never returns paths or secrets. |
+| `GET /models/asr` | Selectable local ASR engines with metadata (name, family, runtime, language/script, verified compressed download bytes, labelled RAM note, source pin, license/attribution, setup command) and per-engine cache/runtime/loaded/ready state. Cache/metadata only: no downloads, no engine loads, no filesystem paths. |
+| `POST /audio` | `multipart/form-data` field `file` = 16-bit PCM WAV (mono/stereo, 0.25–30 s, ≤ 10 MB), optional `asr_model` (`whisper-small` default when omitted/blank, or `tinyasr-zh-traditional`), plus optional **paired** `client_segment_id` (`^[A-Za-z0-9_-]{1,64}$`) and `sequence` (0–100000). Returns transcript, translation, selected engine metadata (`asr_model`, `asr_engine`, `asr_engine_name`, `asr_runtime`), durations/timings and nullable echoed live fields. Unknown `asr_model` → `422 unknown_asr_model`; known but unready selected engine → `503` with no silent fallback. One ASR call at a time (`503 backend_busy` on lock timeout; `499 client_disconnected` for cancelled callers; `422 no_speech` distinct from `422 invalid_request`). |
 | `POST /translate` | JSON `{"text": "..."}` (1–500 chars, Traditional Chinese) → English using the local translation model. |
 | `POST /demo` | Optional JSON `{"index": n}` → deterministic canned phrase response (`mode: "demo"`, not model output). |
 | `GET /openapi.json` | OpenAPI schema. `/docs` and `/redoc` are intentionally disabled (they load CDN assets). |
@@ -319,7 +320,8 @@ Errors use `{"error": {"code", "message", "retryable"}}` (400/413/415/422/404/40
 
 | Role | Artifact | Revision | License | Size |
 |---|---|---|---|---|
-| ASR | `openai/whisper-small` | `973afd24965f72e36ca33b3055d56a652f456b4d` | Apache-2.0 | ~967 MB (`model.safetensors`) |
+| ASR (default) | `openai/whisper-small` | `973afd24965f72e36ca33b3055d56a652f456b4d` | Apache-2.0 | ~967 MB (`model.safetensors`) |
+| ASR (optional TinyASR) | `TelegramMessenger/TinyASR` `models/zh.tzf.gz` + `models/silero_vad.onnx.gz` | `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239` | Apache-2.0 (engine/model), MIT (Silero VAD); YODAS v3 CC BY 3.0 attribution | ~37.4 MiB compressed (~49.6 MiB installed); explicit `setup_models --with-tinyasr` only |
 | Translation | `agentlans/zhtw-en` (MarianMT fine-tune, requires attribution) | `b7e27028edf948c41bb9ddf7253c25b9fb8dbd9a` | CC-BY-4.0 | ~310 MB (`model.safetensors`) |
 | Smoke-eval data (not redistributed here) | `adi-gov-tw/Taiwan-Tongues-ASR-CE-dataset-zhtw-sample` | `main` snapshot 2026-12-20 | CC0-1.0 | 20 clips from a 35.6 MB test tar |
 

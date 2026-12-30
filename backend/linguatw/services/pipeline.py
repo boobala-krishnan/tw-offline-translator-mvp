@@ -11,6 +11,7 @@ from ..audio.wav import DecodedAudio
 from ..config import Settings
 from ..errors import AppError
 from ..schemas import (
+    AsrModelsResponse,
     AudioResponse,
     AudioTimingMs,
     HealthResponse,
@@ -24,7 +25,9 @@ from .text import IdentityConverter, TraditionalConverter
 class ManagerLike(Protocol):
     def models_status(self) -> Any: ...
     def device_status(self) -> Any: ...
-    def get_asr(self) -> Any: ...
+    def describe_asr(self, engine_id: str | None = None) -> Any: ...
+    def list_asr_models(self) -> Any: ...
+    def get_asr(self, engine_id: str | None = None) -> Any: ...
     def get_translator(self) -> Any: ...
 
 
@@ -78,6 +81,13 @@ class InferenceService:
             device=self._manager.device_status(),
         )
 
+    def asr_models(self) -> AsrModelsResponse:
+        return self._manager.list_asr_models()
+
+    def resolve_asr_engine_id(self, engine_id: str | None = None) -> str:
+        """Validate a requested engine ID and return its canonical ID (422 if unknown)."""
+        return self._manager.describe_asr(engine_id).id
+
     def translate(self, text: str) -> TranslateResponse:
         started = time.perf_counter()
         translator = self._manager.get_translator()
@@ -107,8 +117,17 @@ class InferenceService:
             timing_ms=TimingMs(total=_elapsed_ms(started)),
         )
 
-    def process_audio(self, decoded: DecodedAudio, decode_ms: int = 0, *, client_segment_id: str | None = None, sequence: int | None = None) -> AudioResponse:
+    def process_audio(
+        self,
+        decoded: DecodedAudio,
+        decode_ms: int = 0,
+        *,
+        client_segment_id: str | None = None,
+        sequence: int | None = None,
+        asr_engine_id: str | None = None,
+    ) -> AudioResponse:
         started = time.perf_counter()
+        descriptor = self._manager.describe_asr(asr_engine_id)
         if is_effectively_silent(decoded.samples):
             raise AppError(
                 "no_speech",
@@ -117,7 +136,7 @@ class InferenceService:
                 retryable=True,
             )
 
-        asr = self._manager.get_asr()
+        asr = self._manager.get_asr(descriptor.id)
         asr_started = time.perf_counter()
         try:
             raw_transcript = asr.transcribe(decoded.samples, decoded.sample_rate).strip()
@@ -168,7 +187,10 @@ class InferenceService:
             mode="local",
             transcript_zh_tw=transcript,
             translation_en=translation,
-            asr_model=self._settings.asr_model_id,
+            asr_model=descriptor.model_id,
+            asr_engine=descriptor.id,
+            asr_engine_name=descriptor.display_name,
+            asr_runtime=descriptor.runtime_label,
             translation_model=self._settings.translation_model_id,
             audio_duration_ms=round(decoded.duration_seconds * 1000),
             traditional_conversion=self.converter_name(),

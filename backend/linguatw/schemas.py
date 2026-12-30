@@ -32,6 +32,33 @@ class ModelsStatus(BaseModel):
     translation: ModelStatus
 
 
+class AsrEngineInfo(BaseModel):
+    id: str
+    name: str
+    family: str
+    runtime: str
+    language: str
+    script: str
+    offline: bool
+    download_bytes: int = Field(ge=0, description="Verified compressed download size in bytes.")
+    download_label: str
+    ram_note: str = Field(description="Labelled upstream estimate or local measurement.")
+    source: str
+    license: str
+    attribution: str
+    installed: bool
+    dependencies_available: bool
+    loaded: bool
+    ready: bool
+    state: Literal["ready", "not_installed", "runtime_unavailable"]
+    setup: str
+
+
+class AsrModelsResponse(BaseModel):
+    default: str
+    engines: list[AsrEngineInfo]
+
+
 class DeviceStatus(BaseModel):
     requested: str
     resolved: str
@@ -100,6 +127,9 @@ class AudioResponse(BaseModel):
     transcript_zh_tw: str
     translation_en: str
     asr_model: str
+    asr_engine: str
+    asr_engine_name: str
+    asr_runtime: str
     translation_model: str
     audio_duration_ms: int
     traditional_conversion: Literal["opencc-s2twp", "none"]

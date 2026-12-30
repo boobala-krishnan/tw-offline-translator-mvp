@@ -1,6 +1,6 @@
 # TinyASR Integration Plan — Selectable Local ASR Engines
 
-Status: **Phases 0–2 implemented; real TinyASR build, asset install, and Linux smoke verified (2026-12-30); Phases 3–8 pending.** Decision record:
+Status: **Phases 0–3 implemented; real TinyASR build, asset install, and Linux smoke verified (2026-12-30); Phases 4–8 pending.** Decision record:
 [`docs/adr/0007-selectable-asr-engines.md`](adr/0007-selectable-asr-engines.md).
 
 This document records the Phase 0 baseline, the verified TinyASR facts, the chosen architecture and
@@ -321,6 +321,35 @@ third-party notices/attribution file. Add the ADR 0007 index entries (done in Ph
   With an empty cache `tinyasr-zh-traditional` reports `runtime_unavailable` (`installed=false`),
   never `ready`; unit tests use fake bridges/assets only.
 
+### Phase 3 result (2026-12-30)
+
+- `POST /audio` now accepts optional multipart `asr_model`: omitted/blank/whitespace = default
+  `whisper-small`; registered IDs are trimmed and validated against `^[a-z0-9][a-z0-9-]{0,63}$`
+  before MIME/audio processing. Unknown or malformed IDs return structured `422 unknown_asr_model`
+  without echoing input; known engines that are not installed/runtime-unavailable/load-failing return
+  `503 model_not_installed` / `runtime_unavailable` / `model_load_failed` and never fall back to Whisper.
+  Selected-engine inference failures remain `500 inference_failed` (retryable); empty transcripts remain
+  `422 no_speech`. Uploads are closed on validation errors.
+- `AudioResponse` adds `asr_engine`, `asr_engine_name`, and `asr_runtime` while preserving existing
+  fields: default `asr_model` is still `openai/whisper-small`; TinyASR returns its registry model ID
+  `TelegramMessenger/TinyASR`. `/translate` and `/demo` are unchanged and translation stays independent
+  of ASR selection.
+- Added `GET /models/asr` (`AsrModelsResponse`) backed by `ModelManager.list_asr_models()`:
+  cache/runtime/loaded/ready/state per registered engine plus name, family, runtime, language/script,
+  verified compressed `download_bytes` (Whisper 966,995,080; TinyASR 39,185,289), labelled `ram_note`
+  (Whisper unmeasured locally; TinyASR cites the preliminary 129.1 MB peak process RSS smoke and the
+  ~120 MiB upstream estimate), offline flag, source pin, license/attribution, and explicit setup command.
+  Discovery constructs/loads no engines and performs no downloads; no filesystem paths are exposed.
+- `/health` keeps its existing schema and semantics (`models.asr` remains the default Whisper status);
+  no `engines` field was added there. OpenAPI description/tags and error responses now document
+  selection and discovery; `docs/DEEPWIKI.md` and README API summary updated.
+- Tests added in `backend/tests/test_asr_api.py` (registry metadata, no-load/no-network/no-path
+  discovery, runtime/install states, default parity for omitted/blank/default, explicit TinyASR path,
+  malformed/unknown ID rejection without echo, validation-before-audio order, 503 not-installed/runtime/
+  load-failure without fallback, 500 inference failure without fallback, empty transcript → `422
+  no_speech`, loaded-state reporting without extra loads, `/translate` independence, OpenAPI contract).
+  Verified: backend **152 passed** (125 prior + 27 new Phase 3 tests), Ruff clean.
+
 #### Real smoke verification (2026-12-30, user-approved)
 
 After explicit user approval for the toolchain build and pinned asset download:
@@ -374,7 +403,7 @@ After explicit user approval for the toolchain build and pinned asset download:
 | 0 | Audit, baseline, TinyASR/licence research, ADR 0007, this plan, ADR index | **Done**; stop for user review/commit |
 | 1 | ASR abstraction (`AsrEngine`, registry, Whisper adapter) + tests; Whisper parity; default unchanged | **Done**; 109 backend tests passed, Ruff clean; stop for review/commit |
 | 2 | TinyASR bridge crate + setup assets/`--with-tinyasr` + `TinyAsrEngine` (C ABI, local files, errors, lifecycle) + tests; real smoke only if toolchain + approved download available | **Implemented and smoke-verified on Linux**; 125 backend tests passed, Ruff clean; real Linux `.so` build, verified asset install, 10-clip smoke with measured CER/latency/RSS recorded above; Windows DLL built but host policy blocks loading; stop for review/commit |
-| 3 | API selection (`asr_model`), `/models/asr`, response metadata, `/health` compatibility, OpenAPI/tests | 422/503/500 mapping, default parity, no downloads, no path leakage; stop for review/commit |
+| 3 | API selection (`asr_model`), `/models/asr`, response metadata, `/health` compatibility, OpenAPI/tests | **Implemented**; 422/503/500 mapping, default parity, no downloads/loads in discovery, no path leakage; stop for review/commit |
 | 4 | Setup flag + checksum/atomic install/repeatability + docs for uninstall + tests | Explicit opt-in, integrity, offline-lock; stop for review/commit |
 | 5 | Frontend model list/selector/status/metadata/error handling + tests | Settings, cards, no fallback, old-backend handling, mobile/a11y; stop for review/commit |
 | 6 | Taiwan Mandarin evaluation protocol + optional local runner | Protocol merged; no unmeasured accuracy claims; stop for review/commit |

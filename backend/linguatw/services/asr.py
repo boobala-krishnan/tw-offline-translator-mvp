@@ -6,6 +6,7 @@ files are owned by concrete adapters in ``engines`` and are loaded lazily.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -14,6 +15,7 @@ from ..config import Settings
 from ..errors import AppError
 
 DEFAULT_ASR_ENGINE_ID = "whisper-small"
+ENGINE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 
 class AsrEngine(Protocol):
@@ -43,6 +45,17 @@ class AsrEngineDescriptor:
     installed: AsrInstallCheck
     runtime: AsrRuntimeCheck
     setup_command: str | None = None
+    family: str = ""
+    runtime_label: str = ""
+    language: str = ""
+    script: str = ""
+    offline: bool = True
+    download_bytes: int = 0
+    download_label: str = ""
+    ram_note: str = ""
+    source: str = ""
+    license: str = ""
+    attribution: str = ""
 
 
 class AsrEngineRegistry:
@@ -77,6 +90,8 @@ class AsrEngineRegistry:
 
     def get(self, engine_id: str | None = None) -> AsrEngineDescriptor | None:
         key = (engine_id or "").strip() or self._default_id
+        if not ENGINE_ID_PATTERN.fullmatch(key):
+            return None
         return self._by_id.get(key)
 
     def resolve(self, engine_id: str | None = None) -> AsrEngineDescriptor:

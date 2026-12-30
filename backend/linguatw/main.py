@@ -19,6 +19,7 @@ from .audio.wav import decode_wav
 from .config import Settings
 from .errors import AppError, error_body
 from .schemas import (
+    AsrModelsResponse,
     AudioResponse,
     DemoRequest,
     DemoResponse,
@@ -43,16 +44,25 @@ ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
     400: {"model": ErrorResponse, "description": "Invalid audio or request"},
     413: {"model": ErrorResponse, "description": "Audio upload too large"},
     415: {"model": ErrorResponse, "description": "Unsupported audio media type"},
-    422: {"model": ErrorResponse, "description": "Validation error or no speech detected"},
+    422: {
+        "model": ErrorResponse,
+        "description": "Validation error, unknown ASR model, or no speech detected",
+    },
     500: {"model": ErrorResponse, "description": "Local inference failure"},
-    503: {"model": ErrorResponse, "description": "Model not installed, runtime unavailable, or backend busy"},
+    503: {
+        "model": ErrorResponse,
+        "description": "Model not installed, runtime unavailable, or backend busy",
+    },
 }
 
 API_DESCRIPTION = (
-    "Local-only FastAPI backend for LinguaTW. It performs Whisper Mandarin speech "
-    "recognition and Traditional Chinese -> English translation on this machine. "
+    "Local-only FastAPI backend for LinguaTW. It performs selectable local Mandarin speech "
+    "recognition (Whisper Small by default; optional TinyASR) and Traditional Chinese -> "
+    "English translation on this machine. "
     "No cloud inference, telemetry, or cloud fallback is implemented. "
-    "Serving never downloads model weights: run `python -m linguatw.setup_models` once. "
+    "Serving never downloads model weights: run `python -m linguatw.setup_models` once "
+    "(add `--with-tinyasr` explicitly for TinyASR). "
+    "Engine metadata and readiness are at /models/asr. "
     "Interactive docs UI is disabled so no CDN assets are loaded; the OpenAPI schema is at /openapi.json."
 )
 
@@ -143,6 +153,11 @@ def create_app(
         """Report service, runtime, and model readiness without sensitive details."""
         return await run_in_threadpool(service.health)
 
+    @app.get("/models/asr", response_model=AsrModelsResponse, tags=["system"])
+    async def asr_models() -> AsrModelsResponse:
+        """List selectable local ASR engines and readiness from cache metadata only."""
+        return await run_in_threadpool(service.asr_models)
+
     @app.post("/demo", response_model=DemoResponse, tags=["demo"])
     async def demo(payload: DemoRequest | None = None) -> DemoResponse:
         """Deterministic phrasebook response. No audio is processed and no model is used."""
@@ -168,6 +183,10 @@ def create_app(
         file: Annotated[UploadFile, File(description="16-bit PCM WAV, mono/stereo, 0.25-30 s.")],
         client_segment_id: Annotated[str | None, Form()] = None,
         sequence: Annotated[int | None, Form()] = None,
+        asr_model: Annotated[
+            str | None,
+            Form(description="Optional stable ASR engine ID; omitted or blank = whisper-small."),
+        ] = None,
     ) -> AudioResponse:
         """Recognise Taiwan Mandarin speech and translate it to English, both locally."""
         if (client_segment_id is None) != (sequence is None):
@@ -192,6 +211,12 @@ def create_app(
                     f"sequence must be between 0 and {MAX_LIVE_SEQUENCE}.",
                     422,
                 )
+
+        try:
+            asr_engine_id = service.resolve_asr_engine_id(asr_model)
+        except AppError:
+            await file.close()
+            raise
 
         declared_type = (file.content_type or "").split(";")[0].strip().lower()
         max_bytes = settings.max_audio_bytes
@@ -252,6 +277,7 @@ def create_app(
             decode_ms,
             client_segment_id=client_segment_id,
             sequence=sequence,
+            asr_engine_id=asr_engine_id,
         )
 
     return app

@@ -9,13 +9,15 @@ from typing import Any
 
 from ..config import (
     CACHE_FILES,
+    TINYASR_ASSETS,
     TINYASR_ENGINE_ID,
+    TINYASR_LICENSE_NOTICE,
     TINYASR_MODEL_ID,
     TINYASR_MODEL_REVISION,
     Settings,
 )
 from ..errors import AppError
-from ..schemas import DeviceStatus, ModelsStatus, ModelStatus
+from ..schemas import AsrEngineInfo, AsrModelsResponse, DeviceStatus, ModelsStatus, ModelStatus
 from ..tinyasr_assets import is_tinyasr_installed
 from .asr import DEFAULT_ASR_ENGINE_ID, AsrEngineDescriptor, AsrEngineRegistry
 from .engines import LocalMarianTranslator, TinyAsrEngine, WhisperAsrEngine
@@ -74,6 +76,17 @@ def default_asr_registry(
                 ),
                 runtime=lambda: check_runtime(),
                 setup_command=SETUP_COMMAND,
+                family="Whisper",
+                runtime_label="PyTorch + Transformers",
+                language="zh (Mandarin), converted to zh-TW with OpenCC s2twp",
+                script="Traditional Chinese (Taiwan) after normalization",
+                offline=True,
+                download_bytes=966_995_080,
+                download_label="~967 MB model weights (plus tokenizer/config files)",
+                ram_note="Not measured locally; RAM depends on runtime and device.",
+                source=f"{settings.asr_model_id}@{settings.asr_revision}",
+                license="Apache-2.0",
+                attribution="OpenAI Whisper",
             ),
             AsrEngineDescriptor(
                 id=TINYASR_ENGINE_ID,
@@ -84,6 +97,25 @@ def default_asr_registry(
                 installed=lambda s: is_tinyasr_installed(s.model_cache_dir),
                 runtime=lambda: check_tinyasr_runtime(settings),
                 setup_command=f"{SETUP_COMMAND} --with-tinyasr",
+                family="TinyASR (Zipformer INT4)",
+                runtime_label="TinyASR native library (pinned C API)",
+                language="zh-Hant (Mandarin; preliminary Taiwan Mandarin smoke only)",
+                script="Traditional Chinese",
+                offline=True,
+                download_bytes=sum(asset.compressed_bytes for asset in TINYASR_ASSETS),
+                download_label="~37.4 MiB compressed (zh pack 35.5 MiB + Silero VAD 1.85 MiB)",
+                ram_note=(
+                    "Observed ~129 MB peak process RSS in a 10-clip Linux container smoke "
+                    "(includes Python backend); upstream estimate ~120 MiB."
+                ),
+                source=(
+                    f"{TINYASR_MODEL_ID}@{TINYASR_MODEL_REVISION} "
+                    "models/zh.tzf.gz + models/silero_vad.onnx.gz"
+                ),
+                license=TINYASR_LICENSE_NOTICE,
+                attribution=(
+                    "TinyASR (dkaraush/tinyasr), TelegramMessenger/TinyASR, Silero VAD, YODAS v3"
+                ),
             ),
         ],
         default_id=DEFAULT_ASR_ENGINE_ID,
@@ -189,6 +221,40 @@ class ModelManager:
     def models_status(self) -> ModelsStatus:
         # /health keeps reporting the default Whisper ASR model.
         return ModelsStatus(asr=self.asr_status(), translation=self._translation_status())
+
+    def describe_asr(self, engine_id: str | None = None) -> AsrEngineDescriptor:
+        """Resolve one registered engine without loading it."""
+        return self._asr_registry.resolve(engine_id)
+
+    def list_asr_models(self) -> AsrModelsResponse:
+        """List all ASR engines with metadata and cache/runtime readiness only."""
+        engines: list[AsrEngineInfo] = []
+        for descriptor in self._asr_registry.all():
+            status = self._asr_status(descriptor)
+            engines.append(
+                AsrEngineInfo(
+                    id=descriptor.id,
+                    name=descriptor.display_name,
+                    family=descriptor.family,
+                    runtime=descriptor.runtime_label,
+                    language=descriptor.language,
+                    script=descriptor.script,
+                    offline=descriptor.offline,
+                    download_bytes=descriptor.download_bytes,
+                    download_label=descriptor.download_label,
+                    ram_note=descriptor.ram_note,
+                    source=descriptor.source,
+                    license=descriptor.license,
+                    attribution=descriptor.attribution,
+                    installed=status.installed,
+                    dependencies_available=status.dependencies_available,
+                    loaded=status.loaded,
+                    ready=status.ready,
+                    state=status.state,
+                    setup=descriptor.setup_command or SETUP_COMMAND,
+                )
+            )
+        return AsrModelsResponse(default=self._asr_registry.default_id, engines=engines)
 
     def device_status(self) -> DeviceStatus:
         return DeviceStatus(

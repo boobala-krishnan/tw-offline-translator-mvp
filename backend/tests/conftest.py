@@ -10,6 +10,7 @@ import math
 import struct
 import wave
 from collections.abc import Sequence
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,7 +19,13 @@ from fastapi.testclient import TestClient
 from linguatw.config import Settings
 from linguatw.errors import AppError
 from linguatw.main import create_app
-from linguatw.schemas import DeviceStatus, ModelsStatus, ModelStatus
+from linguatw.schemas import (
+    AsrEngineInfo,
+    AsrModelsResponse,
+    DeviceStatus,
+    ModelsStatus,
+    ModelStatus,
+)
 from linguatw.services.text import IdentityConverter
 
 
@@ -70,6 +77,10 @@ class FakeTranslator:
         self.text = text
         self.error = error
         self.calls: list[str] = []
+        self.load_calls = 0
+
+    def load(self) -> None:
+        self.load_calls += 1
 
     def translate(self, text: str) -> str:
         self.calls.append(text)
@@ -94,6 +105,44 @@ class FakeConverter:
         )
 
 
+FAKE_ASR_ENGINES: dict[str, dict[str, Any]] = {
+    "whisper-small": {
+        "id": "whisper-small",
+        "model_id": "openai/whisper-small",
+        "revision": "rev-asr",
+        "name": "Whisper Small",
+        "family": "Whisper",
+        "runtime": "PyTorch + Transformers",
+        "language": "zh (Mandarin), converted to zh-TW with OpenCC s2twp",
+        "script": "Traditional Chinese (Taiwan) after normalization",
+        "download_bytes": 966_995_080,
+        "download_label": "~967 MB model weights (plus tokenizer/config files)",
+        "ram_note": "Not measured locally; RAM depends on runtime and device.",
+        "source": "openai/whisper-small@rev-asr",
+        "license": "Apache-2.0",
+        "attribution": "OpenAI Whisper",
+        "setup": "python -m linguatw.setup_models",
+    },
+    "tinyasr-zh-traditional": {
+        "id": "tinyasr-zh-traditional",
+        "model_id": "TelegramMessenger/TinyASR",
+        "revision": "rev-tinyasr",
+        "name": "TinyASR Chinese (Traditional)",
+        "family": "TinyASR (Zipformer INT4)",
+        "runtime": "TinyASR native library (pinned C API)",
+        "language": "zh-Hant (Mandarin; preliminary Taiwan Mandarin smoke only)",
+        "script": "Traditional Chinese",
+        "download_bytes": 39_185_289,
+        "download_label": "~37.4 MiB compressed (zh pack 35.5 MiB + Silero VAD 1.85 MiB)",
+        "ram_note": "Test fake RAM note.",
+        "source": "TelegramMessenger/TinyASR@rev-tinyasr",
+        "license": "Apache-2.0; Silero VAD: MIT; YODAS v3 CC BY 3.0",
+        "attribution": "TinyASR, TelegramMessenger/TinyASR, Silero VAD, YODAS v3",
+        "setup": "python -m linguatw.setup_models --with-tinyasr",
+    },
+}
+
+
 class FakeManager:
     """Duck-typed stand-in for ``ModelManager``."""
 
@@ -109,6 +158,8 @@ class FakeManager:
         self.translator = translator or FakeTranslator()
         self.translator_requests = 0
         self.asr_requests = 0
+        self.asr_engine_ids: list[str] = []
+        self.loaded_asr_engine_id: str | None = None
 
     def _status(self, kind: str, model_id: str, revision: str, loaded: bool) -> ModelStatus:
         installed = self.state != "not_installed"
@@ -125,7 +176,9 @@ class FakeManager:
 
     def models_status(self) -> ModelsStatus:
         return ModelsStatus(
-            asr=self._status("asr", "fake/whisper", "rev-asr", self.asr_requests > 0),
+            asr=self._status(
+                "asr", "fake/whisper", "rev-asr", self.loaded_asr_engine_id == "whisper-small"
+            ),
             translation=self._status(
                 "translation", "fake/translator", "rev-mt", self.translator_requests > 0
             ),
@@ -133,6 +186,56 @@ class FakeManager:
 
     def device_status(self) -> DeviceStatus:
         return DeviceStatus(requested="auto", resolved="cpu")
+
+    def describe_asr(self, engine_id: str | None = None) -> Any:
+        key = (engine_id or "").strip() or "whisper-small"
+        info = FAKE_ASR_ENGINES.get(key)
+        if info is None:
+            raise AppError(
+                "unknown_asr_model",
+                "Unknown speech recognition model. Choose one of the locally supported engines.",
+                422,
+            )
+        return SimpleNamespace(
+            id=key,
+            model_id=info["model_id"],
+            display_name=info["name"],
+            runtime_label=info["runtime"],
+        )
+
+    def list_asr_models(self) -> AsrModelsResponse:
+        engines = []
+        for key, info in FAKE_ASR_ENGINES.items():
+            status = self._status(
+                "asr",
+                info["model_id"],
+                info["revision"],
+                self.loaded_asr_engine_id == key,
+            )
+            engines.append(
+                AsrEngineInfo(
+                    id=key,
+                    name=info["name"],
+                    family=info["family"],
+                    runtime=info["runtime"],
+                    language=info["language"],
+                    script=info["script"],
+                    offline=True,
+                    download_bytes=info["download_bytes"],
+                    download_label=info["download_label"],
+                    ram_note=info["ram_note"],
+                    source=info["source"],
+                    license=info["license"],
+                    attribution=info["attribution"],
+                    installed=status.installed,
+                    dependencies_available=status.dependencies_available,
+                    loaded=status.loaded,
+                    ready=status.ready,
+                    state=status.state,
+                    setup=info["setup"],
+                )
+            )
+        return AsrModelsResponse(default="whisper-small", engines=engines)
 
     def _check(self, kind: str) -> None:
         if self.state == "runtime_unavailable":
@@ -144,9 +247,12 @@ class FakeManager:
                 503,
             )
 
-    def get_asr(self) -> FakeAsr:
+    def get_asr(self, engine_id: str | None = None) -> FakeAsr:
+        descriptor = self.describe_asr(engine_id)
         self._check("asr")
         self.asr_requests += 1
+        self.asr_engine_ids.append(descriptor.id)
+        self.loaded_asr_engine_id = descriptor.id
         return self.asr
 
     def get_translator(self) -> FakeTranslator:
