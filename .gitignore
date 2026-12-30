@@ -32,6 +32,9 @@ web/coverage/
 *.pem
 *.key
 
+# --- Native build artifacts ---
+backend/native/tinyasr-bridge/target/
+
 # --- Models, caches, datasets ---
 .models/
 models/

@@ -9,21 +9,27 @@ unit tests run without PyTorch installed. Serving never downloads weights:
 from __future__ import annotations
 
 import threading
+from array import array
 from collections.abc import Sequence
 from typing import Any, Protocol
 
-from ..config import Settings
+from ..config import TINYASR_LANGUAGE, Settings
 from ..errors import AppError
+from ..tinyasr_assets import is_tinyasr_installed, tinyasr_asset_paths
 from .asr import AsrEngine
+from .tinyasr_bridge import load_tinyasr_bridge, resolve_bridge_library_path
 
 __all__ = [
     "AsrEngine",
     "LoadableEngine",
     "LocalMarianTranslator",
     "LocalWhisperAsr",
+    "TinyAsrEngine",
     "TranslatorEngine",
     "WhisperAsrEngine",
 ]
+
+TINYASR_SAMPLE_RATE = 16000
 
 
 class TranslatorEngine(Protocol):
@@ -99,6 +105,80 @@ class WhisperAsrEngine:
 
 # Backward-compatible name used by existing callers and tests.
 LocalWhisperAsr = WhisperAsrEngine
+
+
+class TinyAsrEngine:
+    """Optional TinyASR file-mode adapter backed by the pinned native bridge."""
+
+    def __init__(self, settings: Settings, device: str) -> None:
+        # The native engine is CPU-only; ``device`` keeps the shared factory shape.
+        self._settings = settings
+        self._device = device
+        self._bridge: Any = None
+        self._handle: int | None = None
+        self._lock = threading.Lock()
+
+    def load(self) -> None:
+        settings = self._settings
+        if self._handle is not None:
+            self.unload()
+        if not is_tinyasr_installed(settings.model_cache_dir):
+            raise RuntimeError("TinyASR model files are not installed")
+        bridge = load_tinyasr_bridge(resolve_bridge_library_path(settings))
+        asr_path, vad_path = tinyasr_asset_paths(settings.model_cache_dir)
+        handle = bridge.load_file(
+            asr_path,
+            vad_path,
+            threads=settings.tinyasr_threads,
+        )
+        self._bridge = bridge
+        self._handle = handle
+
+    def transcribe(self, samples: Sequence[float], sample_rate: int) -> str:
+        if not self._lock.acquire(timeout=self._settings.asr_lock_timeout_s):
+            raise AppError(
+                "backend_busy",
+                "The local speech recognizer is busy. Try again shortly.",
+                503,
+                retryable=True,
+            )
+        try:
+            if self._bridge is None or self._handle is None:
+                raise RuntimeError("ASR model is not loaded")
+            if sample_rate != TINYASR_SAMPLE_RATE:
+                raise RuntimeError("TinyASR requires 16 kHz mono audio")
+            pcm = array("f", samples)
+            sample_count = len(pcm)
+            address = pcm.buffer_info()[0] if sample_count else 0
+            text = self._bridge.transcribe(
+                self._handle,
+                TINYASR_LANGUAGE,
+                self._settings.tinyasr_beam,
+                address,
+                sample_count,
+            )
+            return " ".join(text.split()).strip()
+        finally:
+            self._lock.release()
+
+    def unload(self) -> None:
+        with self._lock:
+            self._release_locked()
+
+    def _release_locked(self) -> None:
+        handle, self._handle = self._handle, None
+        bridge, self._bridge = self._bridge, None
+        if handle is not None and bridge is not None:
+            try:
+                bridge.free_models(handle)
+            except Exception:
+                pass
+
+    def __del__(self) -> None:  # pragma: no cover - last-resort native cleanup
+        try:
+            self._release_locked()
+        except Exception:
+            pass
 
 
 class LocalMarianTranslator:

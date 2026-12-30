@@ -7,12 +7,20 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..config import CACHE_FILES, Settings
+from ..config import (
+    CACHE_FILES,
+    TINYASR_ENGINE_ID,
+    TINYASR_MODEL_ID,
+    TINYASR_MODEL_REVISION,
+    Settings,
+)
 from ..errors import AppError
 from ..schemas import DeviceStatus, ModelsStatus, ModelStatus
+from ..tinyasr_assets import is_tinyasr_installed
 from .asr import DEFAULT_ASR_ENGINE_ID, AsrEngineDescriptor, AsrEngineRegistry
-from .engines import LocalMarianTranslator, WhisperAsrEngine
+from .engines import LocalMarianTranslator, TinyAsrEngine, WhisperAsrEngine
 from .runtime import check_runtime, resolve_device
+from .tinyasr_bridge import check_tinyasr_runtime
 
 EngineFactory = Callable[[Settings, str], Any]
 
@@ -47,7 +55,7 @@ def is_model_installed(kind: str, cache_dir: Path, model_id: str, revision: str)
 def default_asr_registry(
     settings: Settings, *, asr_factory: EngineFactory | None = None
 ) -> AsrEngineRegistry:
-    """Build the enabled ASR registry; Whisper is the only Phase 1 engine."""
+    """Build the enabled ASR registry; Whisper remains the default engine."""
     whisper_factory: EngineFactory = asr_factory or (
         lambda s, device: WhisperAsrEngine(s, device)
     )
@@ -65,7 +73,18 @@ def default_asr_registry(
                     "asr", s.model_cache_dir, s.asr_model_id, s.asr_revision
                 ),
                 runtime=lambda: check_runtime(),
-            )
+                setup_command=SETUP_COMMAND,
+            ),
+            AsrEngineDescriptor(
+                id=TINYASR_ENGINE_ID,
+                model_id=TINYASR_MODEL_ID,
+                revision=TINYASR_MODEL_REVISION,
+                display_name="TinyASR Chinese (Traditional)",
+                factory=lambda s, device: TinyAsrEngine(s, device),
+                installed=lambda s: is_tinyasr_installed(s.model_cache_dir),
+                runtime=lambda: check_tinyasr_runtime(settings),
+                setup_command=f"{SETUP_COMMAND} --with-tinyasr",
+            ),
         ],
         default_id=DEFAULT_ASR_ENGINE_ID,
     )
@@ -231,14 +250,15 @@ class ModelManager:
         if status.state == "runtime_unavailable":
             raise AppError(
                 "runtime_unavailable",
-                "Local inference runtime is not available on the backend host. Install backend/requirements-models.txt and verify PyTorch loads.",
+                "The local runtime required by this speech recognition model is not available on the backend host.",
                 503,
             )
         if status.state == "not_installed":
+            command = descriptor.setup_command or SETUP_COMMAND
             raise AppError(
                 "model_not_installed",
-                "The asr model is not installed on the backend. "
-                f"Run '{SETUP_COMMAND}' in backend/ to download it once.",
+                "The speech recognition model is not installed on the backend. "
+                f"Run '{command}' in backend/ to download it once.",
                 503,
             )
 

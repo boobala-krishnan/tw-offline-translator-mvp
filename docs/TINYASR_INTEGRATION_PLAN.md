@@ -1,6 +1,6 @@
 # TinyASR Integration Plan — Selectable Local ASR Engines
 
-Status: **Phases 0–1 complete; Phases 2–8 pending.** Decision record:
+Status: **Phases 0–2 implemented (real TinyASR build/download/smoke pending); Phases 3–8 pending.** Decision record:
 [`docs/adr/0007-selectable-asr-engines.md`](adr/0007-selectable-asr-engines.md).
 
 This document records the Phase 0 baseline, the verified TinyASR facts, the chosen architecture and
@@ -290,6 +290,40 @@ third-party notices/attribution file. Add the ADR 0007 index entries (done in Ph
 - Verified: backend **109 passed** (101 prior + 8 new registry/manager tests), Ruff clean; frontend
   unchanged from Phase 0 baseline (typecheck/lint/127 tests/build previously recorded).
 
+### Phase 2 result (2026-12-30)
+
+- Added the pinned native bridge crate `backend/native/tinyasr-bridge/` (`Cargo.toml`,
+  `Cargo.lock`, `src/lib.rs`, `README.md`, `Dockerfile`): a thin `cdylib` depending on
+  `dkaraush/tinyasr` commit `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, wrapping
+  `Models::load_file` and file-mode `Transcription` with a versioned `ltw_tinyasr_*` C ABI.
+  No prebuilt binary is committed; building is explicit (Cargo or Docker) and never happens during
+  serving.
+- Added `backend/linguatw/services/tinyasr_bridge.py` (ctypes loader, bridge ABI 1 and upstream
+  API version 10 checks, local-file load, transcribe, free) and `TinyAsrEngine` in `engines.py`
+  (lazy load from `<cache>/tinyasr/0b8ad96c…/`, `zh-Hant`, mono float32 16 kHz input, beam/thread
+  config, upstream join-aware text assembly, lock timeout → `503 backend_busy`, native handle freed
+  on garbage collection and explicit `unload`). Readiness errors map through the existing manager:
+  missing assets → `503 model_not_installed` (setup hint includes `--with-tinyasr`), missing bridge
+  → `503 runtime_unavailable`, load failure → `503 model_load_failed`, inference failure → pipeline
+  `500 inference_failed`. Hard cancellation of a blocking native inference call is not supported;
+  work is bounded by the existing 30 s clip cap and the lock timeout.
+- Added `backend/linguatw/tinyasr_assets.py` and `--with-tinyasr` on
+  `python -m linguatw.setup_models`: explicit opt-in only (default setup still fetches only
+  Whisper + Marian). Downloads the two pinned HF files, verifies exact compressed byte size and
+  SHA-256 before decompressing, enforces a 512 MiB decompressed safety cap, stages into a temp
+  directory, writes `manifest.json` (source URLs, sizes, checksums, licence notice), atomically
+  replaces `<cache>/tinyasr/<revision>/`, cleans partial files on error, deep-verifies and skips
+  repeat runs. No assets were downloaded and no bridge was built during implementation.
+- Registered TinyASR in the default ASR registry alongside Whisper; `whisper-small` remains the
+  default and `/health` still reports only the default Whisper status. No API schema, `/audio`
+  selection, `/models/asr`, frontend, or OpenAPI changes in this phase.
+- Verified: backend **125 passed** (109 prior + 16 new TinyASR/registry tests), Ruff clean.
+  On this host `tinyasr-zh-traditional` reports `runtime_unavailable` with an empty cache
+  (`installed=false`), never `ready`; no weights or binaries were fetched.
+- Still unverified: compiling/running the Rust bridge (no Rust/MSVC toolchain; Docker daemon not
+  running), real asset download and TinyASR inference, cold load/latency/peak RAM, and Taiwan
+  Mandarin accuracy. These require the user's explicit toolchain/build and download approval.
+
 ---
 
 ## 4. Phase plan and gates
@@ -298,7 +332,7 @@ third-party notices/attribution file. Add the ADR 0007 index entries (done in Ph
 |---|---|---|
 | 0 | Audit, baseline, TinyASR/licence research, ADR 0007, this plan, ADR index | **Done**; stop for user review/commit |
 | 1 | ASR abstraction (`AsrEngine`, registry, Whisper adapter) + tests; Whisper parity; default unchanged | **Done**; 109 backend tests passed, Ruff clean; stop for review/commit |
-| 2 | TinyASR bridge crate + setup assets/`--with-tinyasr` + `TinyASREngine` (C ABI, local files, errors, lifecycle) + tests; real smoke only if toolchain + approved download available | Adapter real/pinned; unavailable state honest without runtime/assets; measured smoke only if actually run; stop for review/commit |
+| 2 | TinyASR bridge crate + setup assets/`--with-tinyasr` + `TinyAsrEngine` (C ABI, local files, errors, lifecycle) + tests; real smoke only if toolchain + approved download available | **Implemented**; 125 backend tests passed, Ruff clean; real bridge build/download/smoke pending approval; stop for review/commit |
 | 3 | API selection (`asr_model`), `/models/asr`, response metadata, `/health` compatibility, OpenAPI/tests | 422/503/500 mapping, default parity, no downloads, no path leakage; stop for review/commit |
 | 4 | Setup flag + checksum/atomic install/repeatability + docs for uninstall + tests | Explicit opt-in, integrity, offline-lock; stop for review/commit |
 | 5 | Frontend model list/selector/status/metadata/error handling + tests | Settings, cards, no fallback, old-backend handling, mobile/a11y; stop for review/commit |

@@ -42,6 +42,7 @@ class AsrEngineDescriptor:
     factory: AsrEngineFactory
     installed: AsrInstallCheck
     runtime: AsrRuntimeCheck
+    setup_command: str | None = None
 
 
 class AsrEngineRegistry:

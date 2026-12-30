@@ -12,7 +12,7 @@ from linguatw.services.asr import (
     AsrEngineDescriptor,
     AsrEngineRegistry,
 )
-from linguatw.services.engines import LocalWhisperAsr, WhisperAsrEngine
+from linguatw.services.engines import LocalWhisperAsr, TinyAsrEngine, WhisperAsrEngine
 from linguatw.services.manager import ModelManager, default_asr_registry
 
 
@@ -73,11 +73,14 @@ def make_descriptor(
     return descriptor, engine, tracker
 
 
-def test_default_registry_exposes_only_whisper_as_default(settings: Settings) -> None:
+def test_default_registry_exposes_whisper_default_and_optional_tinyasr(settings: Settings) -> None:
     registry = default_asr_registry(settings)
     assert DEFAULT_ASR_ENGINE_ID == "whisper-small"
     assert registry.default_id == "whisper-small"
-    assert [descriptor.id for descriptor in registry.all()] == ["whisper-small"]
+    assert [descriptor.id for descriptor in registry.all()] == [
+        "whisper-small",
+        "tinyasr-zh-traditional",
+    ]
 
     descriptor = registry.resolve()
     assert descriptor is registry.default
@@ -92,6 +95,42 @@ def test_default_registry_exposes_only_whisper_as_default(settings: Settings) ->
     engine = descriptor.factory(settings, "cpu")
     assert isinstance(engine, WhisperAsrEngine)
     assert LocalWhisperAsr is WhisperAsrEngine
+
+    tinyasr = registry.resolve("tinyasr-zh-traditional")
+    assert tinyasr.model_id == "TelegramMessenger/TinyASR"
+    assert tinyasr.revision == "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
+    assert tinyasr.display_name == "TinyASR Chinese (Traditional)"
+    assert tinyasr.setup_command == "python -m linguatw.setup_models --with-tinyasr"
+    assert isinstance(tinyasr.factory(settings, "cpu"), TinyAsrEngine)
+
+
+def test_default_registry_tinyasr_readiness_uses_manager_module_hooks(
+    settings: Settings, monkeypatch
+) -> None:
+    monkeypatch.setattr(manager_module, "is_tinyasr_installed", lambda _cache: True)
+    monkeypatch.setattr(
+        manager_module, "check_tinyasr_runtime", lambda _settings: (False, "not built")
+    )
+    manager = ModelManager(settings)
+    status = manager.asr_status("tinyasr-zh-traditional")
+    assert status.installed is True
+    assert status.dependencies_available is False
+    assert status.ready is False
+    assert status.state == "runtime_unavailable"
+    with pytest.raises(AppError) as excinfo:
+        manager.get_asr("tinyasr-zh-traditional")
+    assert excinfo.value.code == "runtime_unavailable"
+    assert excinfo.value.status_code == 503
+
+    monkeypatch.setattr(manager_module, "check_tinyasr_runtime", lambda _settings: (True, "ok"))
+    monkeypatch.setattr(manager_module, "is_tinyasr_installed", lambda _cache: False)
+    manager = ModelManager(settings)
+    status = manager.asr_status("tinyasr-zh-traditional")
+    assert status.state == "not_installed"
+    with pytest.raises(AppError) as excinfo:
+        manager.get_asr("tinyasr-zh-traditional")
+    assert excinfo.value.code == "model_not_installed"
+    assert "--with-tinyasr" in excinfo.value.message
 
 
 def test_registry_unknown_engine_is_structured_422_without_echo(settings: Settings) -> None:

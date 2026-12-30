@@ -18,6 +18,50 @@ DEFAULT_ASR_REVISION = "973afd24965f72e36ca33b3055d56a652f456b4d"
 DEFAULT_TRANSLATION_MODEL_ID = "agentlans/zhtw-en"
 DEFAULT_TRANSLATION_REVISION = "b7e27028edf948c41bb9ddf7253c25b9fb8dbd9a"
 
+# TinyASR is optional and uses explicit, pinned assets from the 2026-12-29 audit.
+TINYASR_ENGINE_ID = "tinyasr-zh-traditional"
+TINYASR_MODEL_ID = "TelegramMessenger/TinyASR"
+TINYASR_MODEL_REVISION = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
+TINYASR_LANGUAGE = "zh-Hant"
+TINYASR_BEAM = 4
+TINYASR_THREADS = 1
+TINYASR_LICENSE_NOTICE = (
+    "TinyASR engine and models: Apache-2.0; Silero VAD: MIT; "
+    "trained primarily on YODAS v3 (CC BY 3.0; see the dataset card for per-source attribution)."
+)
+
+
+@dataclass(frozen=True)
+class TinyAsrAsset:
+    remote_name: str
+    installed_name: str
+    compressed_bytes: int
+    sha256: str
+    license: str
+
+
+TINYASR_ASSETS: tuple[TinyAsrAsset, ...] = (
+    TinyAsrAsset(
+        remote_name="models/zh.tzf.gz",
+        installed_name="zh.tzf",
+        compressed_bytes=37_248_428,
+        sha256="533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59",
+        license="Apache-2.0",
+    ),
+    TinyAsrAsset(
+        remote_name="models/silero_vad.onnx.gz",
+        installed_name="silero_vad.onnx",
+        compressed_bytes=1_936_861,
+        sha256="4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+        license="MIT (Silero VAD)",
+    ),
+)
+
+
+def tinyasr_asset_dir(cache_dir: Path) -> Path:
+    """Directory holding uncompressed TinyASR assets for the pinned HF revision."""
+    return Path(cache_dir) / "tinyasr" / TINYASR_MODEL_REVISION
+
 # Vite dev server (5173) and `vite preview` of the production build (4173).
 DEFAULT_CORS_ORIGINS = (
     "http://localhost:5173",
@@ -55,6 +99,11 @@ def _env_float(env: Mapping[str, str], name: str, default: float) -> float:
     if raw is None:
         return default
     return float(raw)
+
+
+def _env_path(env: Mapping[str, str], name: str) -> Path | None:
+    raw = _env(env, name)
+    return Path(raw).expanduser() if raw is not None else None
 
 
 def _env_origins(env: Mapping[str, str]) -> tuple[str, ...]:
@@ -101,6 +150,11 @@ class Settings:
     translation_max_new_tokens: int = 256
     traditional_conversion: bool = True
 
+    # Optional TinyASR native bridge (built separately; never downloaded by serving).
+    tinyasr_library_path: Path | None = None
+    tinyasr_threads: int = TINYASR_THREADS
+    tinyasr_beam: int = TINYASR_BEAM
+
     max_audio_bytes: int = 10 * 1024 * 1024
     max_audio_duration_s: float = 30.0
     min_audio_duration_s: float = 0.25
@@ -132,6 +186,9 @@ class Settings:
             asr_lock_timeout_s=_env_float(source, "LINGUATW_ASR_LOCK_TIMEOUT_S", 5.0),
             translation_max_new_tokens=_env_int(source, "LINGUATW_TRANSLATION_MAX_NEW_TOKENS", 256),
             traditional_conversion=_env_bool(source, "LINGUATW_TRADITIONAL_CONVERSION", True),
+            tinyasr_library_path=_env_path(source, "LINGUATW_TINYASR_LIBRARY"),
+            tinyasr_threads=_env_int(source, "LINGUATW_TINYASR_THREADS", TINYASR_THREADS),
+            tinyasr_beam=_env_int(source, "LINGUATW_TINYASR_BEAM", TINYASR_BEAM),
             max_audio_bytes=_env_int(source, "LINGUATW_MAX_AUDIO_BYTES", 10 * 1024 * 1024),
             max_audio_duration_s=_env_float(source, "LINGUATW_MAX_AUDIO_DURATION_S", 30.0),
             min_audio_duration_s=_env_float(source, "LINGUATW_MIN_AUDIO_DURATION_S", 0.25),

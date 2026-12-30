@@ -3,9 +3,12 @@
 Usage (run inside ``backend/`` with the project venv active):
 
     python -m linguatw.setup_models
+    python -m linguatw.setup_models --with-tinyasr
 
-This is the only LinguaTW backend command that contacts the network. It fetches
-the pinned ASR and translation model files into the local Hugging Face cache.
+This is the only LinguaTW backend command that contacts the network. By default
+it fetches the pinned Whisper ASR and translation model files into the local
+Hugging Face cache. ``--with-tinyasr`` additionally installs the optional pinned
+TinyASR recognizer and Silero VAD assets into ``<cache>/tinyasr/<revision>/``.
 Normal serving (``python app.py``) never downloads weights.
 """
 
@@ -17,7 +20,16 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from .config import CACHE_FILES, Settings
+from .config import (
+    CACHE_FILES,
+    TINYASR_ASSETS,
+    TINYASR_LICENSE_NOTICE,
+    TINYASR_MODEL_ID,
+    TINYASR_MODEL_REVISION,
+    Settings,
+    tinyasr_asset_dir,
+)
+from .tinyasr_assets import install_tinyasr_assets, tinyasr_asset_url
 
 SETUP_PATTERNS: dict[str, tuple[str, ...]] = {
     "asr": (
@@ -58,6 +70,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help="Override the model cache directory (defaults to LINGUATW_MODEL_CACHE_DIR or ~/.cache/linguatw/models).",
+    )
+    parser.add_argument(
+        "--with-tinyasr",
+        action="store_true",
+        help="Also download and verify the optional TinyASR Chinese (Traditional) model assets (~37.4 MiB).",
     )
     args = parser.parse_args(argv)
 
@@ -115,6 +132,24 @@ def main(argv: list[str] | None = None) -> int:
     if failed:
         print("Some model files are missing from the cache. Re-run the command.", file=sys.stderr)
         return 1
+
+    if args.with_tinyasr:
+        print("\n[tinyasr] TinyASR Chinese (Traditional) — optional local ASR engine")
+        print(f"          model={TINYASR_MODEL_ID} revision={TINYASR_MODEL_REVISION}")
+        print(f"          destination={tinyasr_asset_dir(settings.model_cache_dir)}")
+        print(f"          licence: {TINYASR_LICENSE_NOTICE}")
+        for asset in TINYASR_ASSETS:
+            print(
+                f"          source={tinyasr_asset_url(asset)} "
+                f"compressed_bytes={asset.compressed_bytes} sha256={asset.sha256}"
+            )
+        if not install_tinyasr_assets(settings.model_cache_dir, echo=print):
+            print(
+                "TinyASR assets could not be installed. Re-run the same command; partial files were removed.",
+                file=sys.stderr,
+            )
+            return 1
+
     print("\nModels installed. Start the backend with `python app.py`; serving runs without downloads.")
     return 0
 
