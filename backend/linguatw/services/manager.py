@@ -10,7 +10,8 @@ from typing import Any
 from ..config import CACHE_FILES, Settings
 from ..errors import AppError
 from ..schemas import DeviceStatus, ModelsStatus, ModelStatus
-from .engines import LocalMarianTranslator, LocalWhisperAsr
+from .asr import DEFAULT_ASR_ENGINE_ID, AsrEngineDescriptor, AsrEngineRegistry
+from .engines import LocalMarianTranslator, WhisperAsrEngine
 from .runtime import check_runtime, resolve_device
 
 EngineFactory = Callable[[Settings, str], Any]
@@ -43,8 +44,35 @@ def is_model_installed(kind: str, cache_dir: Path, model_id: str, revision: str)
     return required_ok and weights_ok
 
 
+def default_asr_registry(
+    settings: Settings, *, asr_factory: EngineFactory | None = None
+) -> AsrEngineRegistry:
+    """Build the enabled ASR registry; Whisper is the only Phase 1 engine."""
+    whisper_factory: EngineFactory = asr_factory or (
+        lambda s, device: WhisperAsrEngine(s, device)
+    )
+    return AsrEngineRegistry(
+        [
+            AsrEngineDescriptor(
+                id=DEFAULT_ASR_ENGINE_ID,
+                model_id=settings.asr_model_id,
+                revision=settings.asr_revision,
+                display_name="Whisper Small",
+                factory=whisper_factory,
+                # Lambdas resolve module globals at call time so existing tests and
+                # future runtime probes can monkeypatch/replace these checks.
+                installed=lambda s: is_model_installed(
+                    "asr", s.model_cache_dir, s.asr_model_id, s.asr_revision
+                ),
+                runtime=lambda: check_runtime(),
+            )
+        ],
+        default_id=DEFAULT_ASR_ENGINE_ID,
+    )
+
+
 class ModelManager:
-    """Owns the two local engines and guarantees each is loaded at most once."""
+    """Own the local engines, load lazily, and keep one ASR active at a time."""
 
     def __init__(
         self,
@@ -52,10 +80,13 @@ class ModelManager:
         *,
         asr_factory: EngineFactory | None = None,
         translator_factory: EngineFactory | None = None,
+        asr_registry: AsrEngineRegistry | None = None,
     ) -> None:
+        if asr_registry is not None and asr_factory is not None:
+            raise ValueError("Pass either asr_registry or asr_factory, not both")
         self._settings = settings
-        self._asr_factory: EngineFactory = asr_factory or (
-            lambda s, device: LocalWhisperAsr(s, device)
+        self._asr_registry = asr_registry or default_asr_registry(
+            settings, asr_factory=asr_factory
         )
         self._translator_factory: EngineFactory = translator_factory or (
             lambda s, device: LocalMarianTranslator(s, device)
@@ -63,29 +94,38 @@ class ModelManager:
         self._asr_lock = threading.Lock()
         self._translator_lock = threading.Lock()
         self._asr: Any = None
+        self._asr_engine_id: str | None = None
         self._translator: Any = None
         self._installed_cache: dict[str, bool] = {}
 
     # -- status ---------------------------------------------------------
-    def _model_id(self, kind: str) -> tuple[str, str]:
-        if kind == "asr":
-            return self._settings.asr_model_id, self._settings.asr_revision
-        return self._settings.translation_model_id, self._settings.translation_revision
-
-    def _is_installed(self, kind: str) -> bool:
-        if self._installed_cache.get(kind):
+    def _is_translation_installed(self) -> bool:
+        if self._installed_cache.get("translation"):
             return True
-        model_id, revision = self._model_id(kind)
-        installed = is_model_installed(kind, self._settings.model_cache_dir, model_id, revision)
+        settings = self._settings
+        installed = is_model_installed(
+            "translation",
+            settings.model_cache_dir,
+            settings.translation_model_id,
+            settings.translation_revision,
+        )
         if installed:
-            self._installed_cache[kind] = True
+            self._installed_cache["translation"] = True
         return installed
 
-    def _status(self, kind: str) -> ModelStatus:
-        model_id, revision = self._model_id(kind)
-        installed = self._is_installed(kind)
-        dependencies_available, _reason = check_runtime()
-        loaded = (self._asr if kind == "asr" else self._translator) is not None
+    def _is_asr_installed(self, descriptor: AsrEngineDescriptor) -> bool:
+        key = f"asr:{descriptor.id}"
+        if self._installed_cache.get(key):
+            return True
+        installed = descriptor.installed(self._settings)
+        if installed:
+            self._installed_cache[key] = True
+        return installed
+
+    def _asr_status(self, descriptor: AsrEngineDescriptor) -> ModelStatus:
+        installed = self._is_asr_installed(descriptor)
+        dependencies_available, _reason = descriptor.runtime()
+        loaded = self._asr is not None and self._asr_engine_id == descriptor.id
         if not dependencies_available:
             state = "runtime_unavailable"
         elif not installed:
@@ -93,8 +133,33 @@ class ModelManager:
         else:
             state = "ready"
         return ModelStatus(
-            id=model_id,
-            revision=revision,
+            id=descriptor.model_id,
+            revision=descriptor.revision,
+            installed=installed,
+            dependencies_available=dependencies_available,
+            loaded=loaded,
+            ready=state == "ready",
+            state=state,
+        )
+
+    def asr_status(self, engine_id: str | None = None) -> ModelStatus:
+        """Inspect cache/runtime readiness for one engine without loading it."""
+        return self._asr_status(self._asr_registry.resolve(engine_id))
+
+    def _translation_status(self) -> ModelStatus:
+        settings = self._settings
+        installed = self._is_translation_installed()
+        dependencies_available, _reason = check_runtime()
+        loaded = self._translator is not None
+        if not dependencies_available:
+            state = "runtime_unavailable"
+        elif not installed:
+            state = "not_installed"
+        else:
+            state = "ready"
+        return ModelStatus(
+            id=settings.translation_model_id,
+            revision=settings.translation_revision,
             installed=installed,
             dependencies_available=dependencies_available,
             loaded=loaded,
@@ -103,7 +168,8 @@ class ModelManager:
         )
 
     def models_status(self) -> ModelsStatus:
-        return ModelsStatus(asr=self._status("asr"), translation=self._status("translation"))
+        # /health keeps reporting the default Whisper ASR model.
+        return ModelsStatus(asr=self.asr_status(), translation=self._translation_status())
 
     def device_status(self) -> DeviceStatus:
         return DeviceStatus(
@@ -112,14 +178,21 @@ class ModelManager:
         )
 
     # -- engines --------------------------------------------------------
-    def get_asr(self) -> Any:
-        if self._asr is not None:
+    def get_asr(self, engine_id: str | None = None) -> Any:
+        descriptor = self._asr_registry.resolve(engine_id)
+        if self._asr is not None and self._asr_engine_id == descriptor.id:
             return self._asr
         with self._asr_lock:
-            if self._asr is not None:
+            if self._asr is not None and self._asr_engine_id == descriptor.id:
                 return self._asr
-            self._require_ready("asr")
-            engine = self._asr_factory(self._settings, resolve_device(self._settings.device))
+            self._require_asr_ready(descriptor)
+            # Only one ASR engine is kept active. Drop the previous reference
+            # before loading the replacement so both do not stay resident.
+            self._asr = None
+            self._asr_engine_id = None
+            engine = descriptor.factory(
+                self._settings, resolve_device(self._settings.device)
+            )
             try:
                 engine.load()
             except Exception as exc:
@@ -129,6 +202,7 @@ class ModelManager:
                     503,
                 ) from exc
             self._asr = engine
+            self._asr_engine_id = descriptor.id
             return engine
 
     def get_translator(self) -> Any:
@@ -137,7 +211,7 @@ class ModelManager:
         with self._translator_lock:
             if self._translator is not None:
                 return self._translator
-            self._require_ready("translation")
+            self._require_translation_ready()
             engine = self._translator_factory(
                 self._settings, resolve_device(self._settings.device)
             )
@@ -152,8 +226,8 @@ class ModelManager:
             self._translator = engine
             return engine
 
-    def _require_ready(self, kind: str) -> None:
-        status = self._status(kind)
+    def _require_asr_ready(self, descriptor: AsrEngineDescriptor) -> None:
+        status = self._asr_status(descriptor)
         if status.state == "runtime_unavailable":
             raise AppError(
                 "runtime_unavailable",
@@ -163,6 +237,22 @@ class ModelManager:
         if status.state == "not_installed":
             raise AppError(
                 "model_not_installed",
-                f"The {kind} model is not installed on the backend. Run '{SETUP_COMMAND}' in backend/ to download it once.",
+                "The asr model is not installed on the backend. "
+                f"Run '{SETUP_COMMAND}' in backend/ to download it once.",
+                503,
+            )
+
+    def _require_translation_ready(self) -> None:
+        status = self._translation_status()
+        if status.state == "runtime_unavailable":
+            raise AppError(
+                "runtime_unavailable",
+                "Local inference runtime is not available on the backend host. Install backend/requirements-models.txt and verify PyTorch loads.",
+                503,
+            )
+        if status.state == "not_installed":
+            raise AppError(
+                "model_not_installed",
+                f"The translation model is not installed on the backend. Run '{SETUP_COMMAND}' in backend/ to download it once.",
                 503,
             )

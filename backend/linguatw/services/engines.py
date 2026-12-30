@@ -14,10 +14,16 @@ from typing import Any, Protocol
 
 from ..config import Settings
 from ..errors import AppError
+from .asr import AsrEngine
 
-
-class AsrEngine(Protocol):
-    def transcribe(self, samples: Sequence[float], sample_rate: int) -> str: ...
+__all__ = [
+    "AsrEngine",
+    "LoadableEngine",
+    "LocalMarianTranslator",
+    "LocalWhisperAsr",
+    "TranslatorEngine",
+    "WhisperAsrEngine",
+]
 
 
 class TranslatorEngine(Protocol):
@@ -28,7 +34,7 @@ class LoadableEngine(Protocol):
     def load(self) -> None: ...
 
 
-class LocalWhisperAsr:
+class WhisperAsrEngine:
     """Whisper speech recognition configured for Mandarin, transcribed as-is."""
 
     def __init__(self, settings: Settings, device: str) -> None:
@@ -89,6 +95,10 @@ class LocalWhisperAsr:
             return " ".join(str(text).split()).strip()
         finally:
             self._lock.release()
+
+
+# Backward-compatible name used by existing callers and tests.
+LocalWhisperAsr = WhisperAsrEngine
 
 
 class LocalMarianTranslator:

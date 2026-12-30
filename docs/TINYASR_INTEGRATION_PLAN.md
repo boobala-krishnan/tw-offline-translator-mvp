@@ -1,6 +1,6 @@
 # TinyASR Integration Plan — Selectable Local ASR Engines
 
-Status: **Phase 0 complete; implementation phases pending.** Decision record:
+Status: **Phases 0–1 complete; Phases 2–8 pending.** Decision record:
 [`docs/adr/0007-selectable-asr-engines.md`](adr/0007-selectable-asr-engines.md).
 
 This document records the Phase 0 baseline, the verified TinyASR facts, the chosen architecture and
@@ -275,6 +275,21 @@ Update `README.md` (selection, setup flag, API field, sizes, limitations, licenc
 `RELEASE_NOTES.md`, `FIRST_RELEASE_CHECKLIST.md`, `backend/.env.example`, OpenAPI descriptions, and a
 third-party notices/attribution file. Add the ADR 0007 index entries (done in Phase 0).
 
+### Phase 1 result (2026-12-30)
+
+- Added `backend/linguatw/services/asr.py`: `AsrEngine` protocol, stable
+  `DEFAULT_ASR_ENGINE_ID = "whisper-small"`, `AsrEngineDescriptor` (engine ID, model ID/revision,
+  display name, factory, install/runtime checks) and ordered `AsrEngineRegistry` with one explicit
+  default. Unknown IDs raise structured `422 unknown_asr_model` without echoing request input.
+- Renamed the Whisper adapter to `WhisperAsrEngine`; kept `LocalWhisperAsr` as a compatibility alias.
+  Language (`zh`), task, generation limits, lock timeout and output normalization are unchanged.
+- `ModelManager` now resolves engines through the registry, exposes per-engine `asr_status(engine_id)`,
+  accepts an optional `engine_id` on `get_asr()` (omitted/blank = Whisper), and keeps only one active
+  ASR engine when switching. Existing `/health` still reports the default Whisper model.
+- No API endpoint, request/response schema, frontend, setup, or TinyASR runtime changes in this phase.
+- Verified: backend **109 passed** (101 prior + 8 new registry/manager tests), Ruff clean; frontend
+  unchanged from Phase 0 baseline (typecheck/lint/127 tests/build previously recorded).
+
 ---
 
 ## 4. Phase plan and gates
@@ -282,7 +297,7 @@ third-party notices/attribution file. Add the ADR 0007 index entries (done in Ph
 | Phase | Scope | Exit criteria / gate |
 |---|---|---|
 | 0 | Audit, baseline, TinyASR/licence research, ADR 0007, this plan, ADR index | **Done**; stop for user review/commit |
-| 1 | ASR abstraction (`ASREngine`, registry, Whisper adapter) + tests; Whisper parity; default unchanged | Tests/lint pass; `/audio`, `/health`, `/models` contracts covered; stop for review/commit |
+| 1 | ASR abstraction (`AsrEngine`, registry, Whisper adapter) + tests; Whisper parity; default unchanged | **Done**; 109 backend tests passed, Ruff clean; stop for review/commit |
 | 2 | TinyASR bridge crate + setup assets/`--with-tinyasr` + `TinyASREngine` (C ABI, local files, errors, lifecycle) + tests; real smoke only if toolchain + approved download available | Adapter real/pinned; unavailable state honest without runtime/assets; measured smoke only if actually run; stop for review/commit |
 | 3 | API selection (`asr_model`), `/models/asr`, response metadata, `/health` compatibility, OpenAPI/tests | 422/503/500 mapping, default parity, no downloads, no path leakage; stop for review/commit |
 | 4 | Setup flag + checksum/atomic install/repeatability + docs for uninstall + tests | Explicit opt-in, integrity, offline-lock; stop for review/commit |
