@@ -170,6 +170,7 @@ def test_apply_offline_environment_locks_hub_by_default(monkeypatch, tmp_path) -
     assert __import__("os").environ["HF_HOME"] == str(tmp_path / "cache")
     assert __import__("os").environ["HF_HUB_OFFLINE"] == "1"
     assert __import__("os").environ["TRANSFORMERS_OFFLINE"] == "1"
+    assert __import__("os").environ["HF_DATASETS_OFFLINE"] == "1"
 
 
 def test_apply_offline_environment_respects_download_opt_in(monkeypatch, tmp_path) -> None:
@@ -177,7 +178,8 @@ def test_apply_offline_environment_respects_download_opt_in(monkeypatch, tmp_pat
         monkeypatch.delenv(name, raising=False)
     settings = Settings(model_cache_dir=tmp_path / "cache", allow_model_download=True)
     settings.apply_offline_environment()
-    assert "HF_HUB_OFFLINE" not in __import__("os").environ
+    for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE"):
+        assert name not in __import__("os").environ
 
 
 @pytest.mark.parametrize(

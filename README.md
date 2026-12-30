@@ -191,6 +191,29 @@ python -m venv .venv
 - A `.env` file is **not** auto-loaded; export variables in your shell. See `backend/.env.example` and the configuration table in [`docs/DEEPWIKI.md`](docs/DEEPWIKI.md).
 - The first request after startup loads model weights and can take several seconds on CPU.
 
+**Optional TinyASR engine (not downloaded by default).** The default setup above installs only Whisper + Marian. To opt in explicitly (requires the pinned native bridge build described in `backend/native/tinyasr-bridge/README.md` and [`docs/TINYASR_INTEGRATION_PLAN.md`](docs/TINYASR_INTEGRATION_PLAN.md)):
+
+```powershell
+.\.venv\Scripts\python.exe -m linguatw.setup_models --with-tinyasr
+# or with a custom cache directory:
+.\.venv\Scripts\python.exe -m linguatw.setup_models --cache-dir PATH --with-tinyasr
+```
+
+This downloads only the two pinned TinyASR files (~37.4 MiB compressed) from Hugging Face, verifies their exact size and SHA-256 before decompression, and installs `zh.tzf`, `silero_vad.onnx`, and `manifest.json` under `<cache>/tinyasr/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/`. It prints the source URLs, sizes, checksums, destination, progress, and the licence/attribution notice. Re-running verifies the installed files and skips without downloading; a failed run removes staging files and leaves unrelated cache content untouched. Serving remains offline-locked.
+
+To uninstall TinyASR, remove only its cache subdirectory (Whisper/Marian `hub/` files and the separately built native bridge are untouched):
+
+```powershell
+Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\linguatw\models\tinyasr"
+# Custom cache: Remove-Item -Recurse -Force "<cache-dir>\tinyasr"
+```
+
+```bash
+rm -rf "${LINGUATW_MODEL_CACHE_DIR:-$HOME/.cache/linguatw/models}/tinyasr"
+```
+
+After removal, `/models/asr` no longer reports TinyASR as installed and selecting it on `/audio` returns structured `503` rather than falling back to Whisper.
+
 #### 2. Frontend
 
 ```powershell
@@ -361,7 +384,7 @@ Full commands, outputs and failure examples are in [`docs/EVALS.md`](docs/EVALS.
 - Audio is captured into memory, sent only to the configured API base URL, processed in memory, and never written to disk or browser storage by this app. In Live (beta), each utterance segment is held in memory only until it is uploaded or discarded (Stop/Cancel/tab hide/mode switch/overflow), and only `/health` and `/audio` are contacted. Conversation cards exist only in the current tab's React state and disappear on reload or **Clear conversation**.
 - Backend logs contain request method/path/status and exception types only; no audio, transcripts, translations, live segment IDs, request bodies or credentials.
 - The PWA service worker caches only same-origin static shell assets and ignores cross-origin requests.
-- Setup-time network use: installing Python/Node packages, and running `python -m linguatw.setup_models` which downloads ~1.2 GiB from huggingface.co.
+- Setup-time network use: installing Python/Node packages, and running `python -m linguatw.setup_models` which downloads ~1.2 GiB from huggingface.co. `--with-tinyasr` is an explicit opt-in that additionally downloads ~37.4 MiB of pinned TinyASR assets from huggingface.co; the default setup never downloads TinyASR.
 
 ---
 

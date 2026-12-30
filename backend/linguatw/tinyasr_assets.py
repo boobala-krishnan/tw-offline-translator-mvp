@@ -13,6 +13,7 @@ import os
 import shutil
 import tempfile
 import urllib.request
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -210,10 +211,11 @@ def install_tinyasr_assets(
         return True
 
     parent = destination.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    staging: Path | None = Path(tempfile.mkdtemp(prefix=".staging-", dir=parent))
+    staging: Path | None = None
     open_url = opener or _urlopen
     try:
+        parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=parent))
         entries: list[dict[str, Any]] = []
         for asset in TINYASR_ASSETS:
             compressed = staging / f"{asset.installed_name}.gz"
@@ -250,10 +252,25 @@ def install_tinyasr_assets(
         )
         with manifest_path.open("r+b") as handle:
             os.fsync(handle.fileno())
-        if destination.exists():
-            shutil.rmtree(destination)
-        os.replace(staging, destination)
+        backup: Path | None = None
+        if destination.exists() or destination.is_symlink():
+            backup = parent / f".backup-{uuid.uuid4().hex}"
+            os.replace(destination, backup)
+        try:
+            os.replace(staging, destination)
+        except Exception:
+            if backup is not None and backup.exists() and not destination.exists():
+                try:
+                    os.replace(backup, destination)
+                except OSError:
+                    pass
+            raise
         staging = None
+        if backup is not None:
+            if backup.is_dir() and not backup.is_symlink():
+                shutil.rmtree(backup, ignore_errors=True)
+            else:
+                backup.unlink(missing_ok=True)
         echo(f"[ok] TinyASR assets installed at {destination}")
         return True
     except Exception as exc:
@@ -262,3 +279,8 @@ def install_tinyasr_assets(
     finally:
         if staging is not None and staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
+        if not destination.exists():
+            try:
+                parent.rmdir()
+            except OSError:
+                pass

@@ -371,17 +371,29 @@ to `not_found`.
   to the resolved device, set to eval mode, and run under `torch.inference_mode()`. Marian uses
   `num_beams` from the model's generation config (fallback 4). ASR adapters serialise inference with a
   `threading.Lock` acquired with `asr_lock_timeout_s` (default 5 s) and raise `503 backend_busy` on
-  timeout; `LocalMarianTranslator.translate()` holds its own lock. The core API and 152 unit tests run
+  timeout; `LocalMarianTranslator.translate()` holds its own lock. The core API and 157 unit tests run
   without PyTorch or model weights.
 - `ModelManager.list_asr_models()` (used by `GET /models/asr`) combines registry metadata with
   `_asr_status()` per engine (`installed` cache check, runtime probe, active `loaded` flag, state
   precedence) without constructing engines or touching the network.
 - `python -m linguatw.setup_models [--cache-dir PATH]` is the only network command. It clears
-  `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE`, sets `HF_HOME`, downloads the allow-listed files for each pinned
-  revision with `snapshot_download`, and prints `[ok]`/`[missing]` per model. `--with-tinyasr` explicitly
-  installs the pinned TinyASR zh pack + Silero VAD (compressed size/SHA-256 verified, decompressed to
-  `<cache>/tinyasr/<revision>/`); the default setup never downloads TinyASR. Exit code 1 if anything fails
-  or required files are missing.
+  `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE`/`HF_DATASETS_OFFLINE`, sets `HF_HOME`, downloads the allow-listed
+  files for each pinned revision with `snapshot_download`, and prints `[ok]`/`[missing]` per model.
+  `--with-tinyasr` explicitly installs the pinned TinyASR zh pack + Silero VAD into
+  `<cache>/tinyasr/<revision>/` alongside a `manifest.json` (source URLs, compressed/installed sizes,
+  SHA-256 digests, license notice); the default setup never downloads TinyASR. Exit code 1 if anything
+  fails or required files are missing.
+- TinyASR install lifecycle: downloads stream to a hidden `.staging-*` directory under `<cache>/tinyasr/`,
+  enforce exact compressed size + SHA-256 before gzip decompression, hash/size-check decompressed files,
+  fsync files, then swap the staged revision directory into place (an existing directory is moved to a
+  hidden backup and restored if the swap fails; backup removal is best-effort). Failures remove staging,
+  remove the `tinyasr/` parent only when it is empty, and never touch `hub/` or other cache entries.
+  Repeated runs verify existing decompressed files with SHA-256 (`deep=True`) and skip downloads when
+  valid; corrupt files trigger a clean reinstall. Output includes source URL, compressed size, SHA-256,
+  destination, progress markers, and the TinyASR/Silero/YODAS license notice.
+- Uninstall: delete only `<cache>/tinyasr/` (or the configured `--cache-dir` equivalent). Whisper/Marian
+  files under `<cache>/hub/` and the native bridge build are untouched; subsequent `/models/asr` reports
+  TinyASR not installed (or runtime-unavailable if the bridge is also missing).
 - First request after startup loads the required model(s); the UI warns this can take several seconds on
   CPU. Models remain loaded for the process lifetime (TinyASR unloads the previous ASR when selected).
 
@@ -526,9 +538,11 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
 
 ## 6. Testing strategy
 
-- **Backend (`backend/tests/`, 152 tests):** runs without weights or PyTorch. `FakeManager`/fake engines
+- **Backend (`backend/tests/`, 157 tests):** runs without weights or PyTorch. `FakeManager`/fake engines
   verify `/health` state precedence, lazy load-once behavior, model cache checks with monkeypatched cache
-  helpers, offline environment flags, error mappings, ASR registry/discovery metadata (no model loads,
+  helpers, offline environment flags (including `HF_DATASETS_OFFLINE`), explicit TinyASR setup opt-in,
+  cache-path error reporting, checksum/atomic-swap/rollback/cleanup/repeatability/uninstall-isolation
+  tests with in-memory gzip payloads, error mappings, ASR registry/discovery metadata (no model loads,
   downloads or path leakage), explicit `asr_model` selection/default parity/no silent fallback, WAV
   decoding/resampling edge cases, upload size/MIME/duration limits, silence gate ordering (`no_speech`
   before ASR for digital silence; quiet audible signal still reaches ASR), `/translate` validation and
@@ -560,6 +574,10 @@ uv pip install --python .venv\Scripts\python.exe -r requirements-dev.txt
 uv pip install --python .venv\Scripts\python.exe -r requirements-models.txt
 # 2. One-time weight download + verification (only network step; ~1.2 GiB)
 .\.venv\Scripts\python.exe -m linguatw.setup_models
+# Optional explicit TinyASR assets (~37.4 MiB compressed; not included by default):
+# .\.venv\Scripts\python.exe -m linguatw.setup_models --with-tinyasr
+# Uninstall TinyASR only (leaves hub/ Whisper/Marian files and native bridge untouched):
+# Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\linguatw\models\tinyasr"
 # 3. Run the local backend (offline serving)
 .\.venv\Scripts\python.exe app.py
 ```

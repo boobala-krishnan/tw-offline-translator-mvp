@@ -1,6 +1,6 @@
 # TinyASR Integration Plan — Selectable Local ASR Engines
 
-Status: **Phases 0–3 implemented; real TinyASR build, asset install, and Linux smoke verified (2026-12-30); Phases 4–8 pending.** Decision record:
+Status: **Phases 0–4 implemented; real TinyASR build, asset install, and Linux smoke verified (2026-12-30); Phases 5–8 pending.** Decision record:
 [`docs/adr/0007-selectable-asr-engines.md`](adr/0007-selectable-asr-engines.md).
 
 This document records the Phase 0 baseline, the verified TinyASR facts, the chosen architecture and
@@ -394,6 +394,29 @@ After explicit user approval for the toolchain build and pinned asset download:
     files came from the mounted read-only local cache. Reported timings and RSS above are from the
     first uncontended run; load/latency vary with host load.
 
+### Phase 4 result (2026-12-30)
+
+- Audit of the Phase 2 installer confirmed the Phase 4 contract was largely present: explicit
+  `--with-tinyasr` opt-in (default setup downloads only Whisper + Marian), pinned source URLs,
+  compressed byte-size + SHA-256 verification before gzip decompression, streaming temp staging,
+  fsync, manifest with source/sizes/checksums/licence notice, repeat-run deep verification that skips
+  downloads, and failure cleanup with no network code in serving.
+- Hardened lifecycle code: setup clears all three Hugging Face offline locks
+  (`HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, `HF_DATASETS_OFFLINE`) for its one-time run; replacing an
+  existing (stale/corrupt) TinyASR revision now moves the old directory to a hidden backup, swaps the
+  verified staging directory into place, restores the previous directory if the swap fails, and removes
+  the backup after success. Failure cleanup also removes an empty `tinyasr/` parent while preserving
+  unrelated cache/sibling files.
+- Added Phase 4 tests: setup env/hub-cache handling, offline lock assertions including
+  `HF_DATASETS_OFFLINE`, stale-directory replacement preserving `hub/` and sibling revisions, rollback
+  on simulated swap failure with no staging/backup leftovers, cache-path error reporting (unwritable
+  staging), and uninstall-by-removing-`tinyasr/` isolation. Verified: backend **157 passed**
+  (152 prior + 5 new tests), Ruff clean.
+- Documented explicit TinyASR installation and uninstall (delete only `<cache>/tinyasr/`; `hub/`
+  Whisper/Marian files and the native bridge stay untouched) in `README.md`, `docs/DEEPWIKI.md`, and
+  `backend/.env.example`. No model weights were downloaded in this phase; serving remains
+  offline-locked and empty-cache behavior remains not installed/503.
+
 ---
 
 ## 4. Phase plan and gates
@@ -404,7 +427,7 @@ After explicit user approval for the toolchain build and pinned asset download:
 | 1 | ASR abstraction (`AsrEngine`, registry, Whisper adapter) + tests; Whisper parity; default unchanged | **Done**; 109 backend tests passed, Ruff clean; stop for review/commit |
 | 2 | TinyASR bridge crate + setup assets/`--with-tinyasr` + `TinyAsrEngine` (C ABI, local files, errors, lifecycle) + tests; real smoke only if toolchain + approved download available | **Implemented and smoke-verified on Linux**; 125 backend tests passed, Ruff clean; real Linux `.so` build, verified asset install, 10-clip smoke with measured CER/latency/RSS recorded above; Windows DLL built but host policy blocks loading; stop for review/commit |
 | 3 | API selection (`asr_model`), `/models/asr`, response metadata, `/health` compatibility, OpenAPI/tests | **Implemented**; 422/503/500 mapping, default parity, no downloads/loads in discovery, no path leakage; stop for review/commit |
-| 4 | Setup flag + checksum/atomic install/repeatability + docs for uninstall + tests | Explicit opt-in, integrity, offline-lock; stop for review/commit |
+| 4 | Setup flag + checksum/atomic install/repeatability + docs for uninstall + tests | **Implemented**; 157 backend tests passed, Ruff clean; explicit opt-in, integrity/rollback/repeatability, offline-lock, uninstall docs; stop for review/commit |
 | 5 | Frontend model list/selector/status/metadata/error handling + tests | Settings, cards, no fallback, old-backend handling, mobile/a11y; stop for review/commit |
 | 6 | Taiwan Mandarin evaluation protocol + optional local runner | Protocol merged; no unmeasured accuracy claims; stop for review/commit |
 | 7 | Privacy/offline/security audit + tests/manual checklist | Offline evidence documented; service worker excludes API; stop for review/commit |

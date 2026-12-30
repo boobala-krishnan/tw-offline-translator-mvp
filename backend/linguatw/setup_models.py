@@ -94,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Setup is allowed to use the network; serving is not.
     os.environ["HF_HOME"] = str(settings.model_cache_dir)
-    for variable in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+    for variable in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE"):
         os.environ.pop(variable, None)
 
     hub_cache = str(settings.model_cache_dir / "hub")

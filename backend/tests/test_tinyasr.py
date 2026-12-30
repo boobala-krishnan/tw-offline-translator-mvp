@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 from array import array
 from pathlib import Path
 
@@ -186,8 +187,25 @@ def test_install_tinyasr_assets_rejects_checksum_mismatch_and_cleans_up(
     )
     assert any("[error]" in message and "SHA-256" in message for message in messages)
     assert not tinyasr_asset_dir(cache_dir).exists()
+    assert not (cache_dir / "tinyasr").exists()
     assert list(tinyasr_asset_dir(cache_dir).parent.glob(".staging-*")) == []
     assert tinyasr_assets.is_tinyasr_installed(cache_dir) is False
+
+
+def test_install_tinyasr_assets_reports_cache_path_errors(tmp_path: Path, monkeypatch) -> None:
+    cache_dir = tmp_path / "models"
+
+    def deny_staging(*_args, **_kwargs):
+        raise PermissionError("cache path is not writable")
+
+    monkeypatch.setattr(tinyasr_assets.tempfile, "mkdtemp", deny_staging)
+    messages: list[str] = []
+    assert (
+        tinyasr_assets.install_tinyasr_assets(cache_dir, echo=messages.append) is False
+    )
+    assert any("PermissionError" in message and "not writable" in message for message in messages)
+    assert not tinyasr_asset_dir(cache_dir).exists()
+    assert not (cache_dir / "tinyasr").exists()
 
 
 def test_install_tinyasr_assets_cleans_up_on_download_error(tmp_path: Path, monkeypatch) -> None:
@@ -252,6 +270,103 @@ def test_tinyasr_deep_check_detects_same_size_corruption_and_reinstalls(
     )
     assert asr_path.read_bytes() == FAKE_ASR_BYTES
     assert tinyasr_assets.is_tinyasr_installed(cache_dir, deep=True) is True
+
+
+def test_install_tinyasr_assets_preserves_unrelated_cache_and_swaps_stale_dir(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cache_dir = tmp_path / "models"
+    hub_file = cache_dir / "hub" / "models--openai--whisper-small" / "keep.txt"
+    hub_file.parent.mkdir(parents=True)
+    hub_file.write_text("whisper cache stays", encoding="utf-8")
+    sibling = cache_dir / "tinyasr" / "other-revision" / "keep.txt"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("other revision stays", encoding="utf-8")
+    stale_destination = tinyasr_asset_dir(cache_dir)
+    stale_destination.mkdir(parents=True)
+    (stale_destination / "stale.tmp").write_text("stale", encoding="utf-8")
+
+    install_fake_assets(monkeypatch, cache_dir)
+    assert tinyasr_assets.is_tinyasr_installed(cache_dir, deep=True) is True
+    assert hub_file.read_text(encoding="utf-8") == "whisper cache stays"
+    assert sibling.read_text(encoding="utf-8") == "other revision stays"
+    assert not (stale_destination / "stale.tmp").exists()
+    parent = stale_destination.parent
+    assert list(parent.glob(".staging-*")) == []
+    assert list(parent.glob(".backup-*")) == []
+
+
+def test_install_tinyasr_assets_restores_previous_dir_when_swap_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cache_dir = tmp_path / "models"
+    destination = tinyasr_asset_dir(cache_dir)
+    destination.mkdir(parents=True)
+    sentinel = destination / "sentinel.txt"
+    sentinel.write_text("previous state", encoding="utf-8")
+    hub_file = cache_dir / "hub" / "keep.txt"
+    hub_file.parent.mkdir(parents=True)
+    hub_file.write_text("hub stays", encoding="utf-8")
+
+    assets = []
+    payloads = {}
+    for remote, installed, content in (
+        ("models/zh.tzf.gz", "zh.tzf", FAKE_ASR_BYTES),
+        ("models/silero_vad.onnx.gz", "silero_vad.onnx", FAKE_VAD_BYTES),
+    ):
+        payload = gzip.compress(content, mtime=0)
+        assets.append(
+            TinyAsrAsset(
+                remote_name=remote,
+                installed_name=installed,
+                compressed_bytes=len(payload),
+                sha256=hashlib.sha256(payload).hexdigest(),
+                license="test",
+            )
+        )
+        payloads[remote] = payload
+    monkeypatch.setattr(tinyasr_assets, "TINYASR_ASSETS", tuple(assets))
+
+    def opener(url: str, timeout: float):
+        for asset, payload in zip(assets, payloads.values(), strict=True):
+            if tinyasr_assets.tinyasr_asset_url(asset) == url:
+                return io.BytesIO(payload)
+        raise AssertionError(f"unexpected URL: {url}")
+
+    real_replace = os.replace
+
+    def flaky_replace(source, target):
+        if Path(source).name.startswith(".staging-") and Path(target) == destination:
+            raise OSError("simulated swap failure")
+        return real_replace(source, target)
+
+    monkeypatch.setattr(tinyasr_assets.os, "replace", flaky_replace)
+    messages: list[str] = []
+    assert (
+        tinyasr_assets.install_tinyasr_assets(cache_dir, echo=messages.append, opener=opener)
+        is False
+    )
+    assert sentinel.read_text(encoding="utf-8") == "previous state"
+    assert hub_file.read_text(encoding="utf-8") == "hub stays"
+    assert list(destination.parent.glob(".staging-*")) == []
+    assert list(destination.parent.glob(".backup-*")) == []
+    assert any("simulated swap failure" in message for message in messages)
+
+
+def test_uninstall_tinyasr_directory_preserves_hub_and_other_cache(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cache_dir = tmp_path / "models"
+    hub_file = cache_dir / "hub" / "keep.txt"
+    hub_file.parent.mkdir(parents=True)
+    hub_file.write_text("hub stays", encoding="utf-8")
+    install_fake_assets(monkeypatch, cache_dir)
+    assert tinyasr_assets.is_tinyasr_installed(cache_dir, deep=True) is True
+
+    shutil.rmtree(cache_dir / "tinyasr")
+    assert tinyasr_assets.is_tinyasr_installed(cache_dir) is False
+    assert tinyasr_assets.is_tinyasr_installed(cache_dir, deep=True) is False
+    assert hub_file.read_text(encoding="utf-8") == "hub stays"
 
 
 class FakeFunction:
@@ -549,7 +664,12 @@ def fake_hub(monkeypatch):
 
 @pytest.fixture
 def restore_hf_env():
-    keys = ("HF_HOME", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+    keys = (
+        "HF_HOME",
+        "HF_HUB_OFFLINE",
+        "TRANSFORMERS_OFFLINE",
+        "HF_DATASETS_OFFLINE",
+    )
     saved = {key: os.environ.get(key) for key in keys}
     try:
         yield
@@ -600,3 +720,50 @@ def test_setup_models_with_tinyasr_is_explicit_and_reports_metadata(
     assert setup_models.main(["--cache-dir", str(tmp_path), "--with-tinyasr"]) == 1
     captured = capsys.readouterr()
     assert "TinyASR assets could not be installed" in captured.err
+
+
+def test_setup_models_clears_serving_offline_locks_and_uses_cache(
+    tmp_path: Path, restore_hf_env, monkeypatch
+) -> None:
+    import huggingface_hub
+
+    for name, value in (
+        ("HF_HOME", str(tmp_path / "old-home")),
+        ("HF_HUB_OFFLINE", "1"),
+        ("TRANSFORMERS_OFFLINE", "1"),
+        ("HF_DATASETS_OFFLINE", "1"),
+    ):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        "linguatw.services.manager.is_model_installed", lambda *args, **kwargs: True
+    )
+    recorded: list[dict[str, object]] = []
+
+    def snapshot_download(**kwargs):
+        recorded.append(
+            {
+                "kwargs": kwargs,
+                "HF_HOME": os.environ.get("HF_HOME"),
+                "HF_HUB_OFFLINE": os.environ.get("HF_HUB_OFFLINE"),
+                "TRANSFORMERS_OFFLINE": os.environ.get("TRANSFORMERS_OFFLINE"),
+                "HF_DATASETS_OFFLINE": os.environ.get("HF_DATASETS_OFFLINE"),
+            }
+        )
+        return str(tmp_path / "hub")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    assert setup_models.main(["--cache-dir", str(tmp_path / "models")]) == 0
+    assert len(recorded) == 2
+    for entry in recorded:
+        assert entry["HF_HOME"] == str(tmp_path / "models")
+        assert entry["HF_HUB_OFFLINE"] is None
+        assert entry["TRANSFORMERS_OFFLINE"] is None
+        assert entry["HF_DATASETS_OFFLINE"] is None
+        kwargs = entry["kwargs"]
+        assert kwargs["cache_dir"] == str(tmp_path / "models" / "hub")
+        assert kwargs["revision"] in (
+            Settings.from_env().asr_revision,
+            Settings.from_env().translation_revision,
+        )
+    # tmp_path is not a model cache and no TinyASR assets were written by default.
+    assert not (tmp_path / "models" / "tinyasr").exists()
