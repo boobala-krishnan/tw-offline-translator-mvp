@@ -1,10 +1,13 @@
 # LinguaTW Evaluation & Verification Report
 
-Report date: 2026-12-20; Live (beta) verification addendum: 2026-12-21. All results below are from commands
-or runs actually executed on the build host (Windows x64, CPU-only inference, Python 3.12.16 in
-`backend/.venv`, Node v26.13.0, npm 11.20.0, headless Chrome 159). Nothing here is projected or invented;
-where a number is derived rather than freshly measured it is labelled as such. See `docs/AUDIT.md` for why
-the implementation was built from scratch.
+Report date: 2026-12-20; Live (beta) verification addendum: 2026-12-21; Selectable ASR/TinyASR addendum:
+2026-12-31. All results below are from commands or runs actually executed on the build host (Windows x64,
+CPU-only inference, Python 3.12.16 in `backend/.venv`, Node v26.13.0, npm 11.20.0, headless Chrome 159).
+Nothing here is projected or invented; where a number is derived rather than freshly measured it is
+labelled as such. See `docs/AUDIT.md` for why the implementation was built from scratch. The repeatable
+TinyASR/Taiwan Mandarin evaluation protocol and offline runner are defined in
+[`docs/EVALUATION_PROTOCOL.md`](EVALUATION_PROTOCOL.md); **no real dataset run under that protocol has been
+executed yet** (see §10).
 
 ## 1. Summary verdict
 
@@ -298,6 +301,9 @@ gates. Recommended order of next work:
 1. **Build a committed, reproducible evaluation harness** with a lawful, representative Taiwan Mandarin
    set (speaker/accent/noise diversity), reporting ASR CER/WER by category and translation metrics
    (e.g. chrF/COMET) plus human adequacy/fluency review; document dataset fields/licenses before use.
+   *Update 2026-12-31: the protocol and offline runner are implemented (§10,
+   [`EVALUATION_PROTOCOL.md`](EVALUATION_PROTOCOL.md)); a consented/representative dataset run is still
+   pending.*
 2. **Human end-to-end acceptance run** on desktop browsers with real zh-TW speech, quiet/noisy rooms, and
    focused clipboard copy; keep non-speech hallucination risks visible in UI copy.
 3. **Phone browser smoke via `adb reverse` or local HTTPS** on one Android device per target browser,
@@ -417,3 +423,57 @@ testing remain pending.
 - Real 10-minute memory/stability soak with repeated utterances; accelerated limit tests already pass.
 - Physical Android browser via `adb reverse`/HTTPS (responsive web only, no background recording, no APK).
 - Keep `VITE_LINGUATW_LIVE_MODE` off in default builds until the gate and manual speech test pass.
+
+## 10. Selectable ASR / TinyASR addendum — 2026-12-31
+
+Phases 0–6 of the selectable-ASR work are implemented (see
+[`docs/TINYASR_INTEGRATION_PLAN.md`](TINYASR_INTEGRATION_PLAN.md) and
+[`docs/adr/0007-selectable-asr-engines.md`](adr/0007-selectable-asr-engines.md)). This addendum records the
+Phase 6 tooling result and its limits; the 2026-12-20 and 2026-12-21 sections above are unchanged history.
+
+### 10.1 Phase 6 evaluation protocol and runner (2026-12-31)
+
+- **Protocol:** [`docs/EVALUATION_PROTOCOL.md`](EVALUATION_PROTOCOL.md) (protocol version `1.0`) defines the
+  consent/privacy rules, manifest format, required Taiwan Mandarin coverage axes (domain, accent, speed,
+  noise, distance, speech/silence, code-switching, terms, length), CER/WER tokenisation conventions, chrF
+  for downstream translation from actual ASR output, latency/RTF and cold-first-request definitions, peak
+  RSS sampling, storage-size honesty, stability/crash metrics, and provisional release gates. No engine gets
+  a "recommended" badge until those gates pass on a release-gate dataset.
+- **Runner:** `backend/linguatw/evaluate.py` (`python -m linguatw.evaluate`) uses only the Python standard
+  library and locally supplied clips. It validates the manifest and WAVs (including the product's
+  0.25–30 s / 10 MB / 16-bit PCM / mono-or-stereo / 8–96 kHz limits) before any backend call; requires
+  `/health` translation readiness and `GET /models/asr`; evaluates all ready engines by default (explicit
+  unready engines fail with the setup command unless `--skip-unready`); sends explicit `asr_model` on every
+  `POST /audio`; never downloads, installs, loads models through discovery, switches engines, calls
+  `/translate`, or retains audio. Reports are aggregate by default (no transcripts, translations, audio
+  paths, or raw error text); `--include-items` adds only item IDs and numeric scores. The report always
+  sets `"recommendation": "none"`. Metrics live in `backend/linguatw/evaluation_metrics.py`, Markdown
+  rendering in `backend/linguatw/evaluation_report.py`.
+- **Automated checks executed (2026-12-31, from `backend/`):**
+
+```text
+.\.venv\Scripts\python.exe -m pytest -o addopts= -q   -> 241 passed in 13.66s
+.\.venv\Scripts\ruff.exe check .                       -> All checks passed!
+```
+
+  The 84 new deterministic, model-free tests cover metrics/tokenisation/chrF/percentiles, manifest and WAV
+  validation, multipart encoding, transport/error mapping, engine selection/no-auto-install, accuracy and
+  condition aggregation including silence clips, latency/cold/subsequent summaries, failure/timeout/abort
+  handling, engine-echo mismatch, progress-RSS sampling, Markdown rendering and CLI exit codes. Frontend
+  tests (147 passed / 12 files) and frontend build were not changed in Phase 6.
+
+### 10.2 What is NOT measured yet
+
+- **No consented Taiwan Mandarin dataset has been run through the Phase 6 protocol.** The earlier 20-clip
+  Whisper smoke (§4) and the 10-clip TinyASR Linux-container smoke (TinyASR plan) are preliminary smoke
+  checks from small public samples; they do **not** measure native-speaker accent variety, directions/
+  shopping/food/local-place-name coverage, street/restaurant/far-field noise, code-switching, long clips
+  within product limits, peak memory, cold load, or downstream translation quality under this protocol and
+  are **not** Phase 6 results.
+- No engine is "recommended"; TinyASR remains optional and user-selected, Whisper remains the default.
+- Host-native Windows TinyASR loading remains blocked by the local Application Control policy
+  (`WinError 4551`); a real TinyASR evaluation run needs that policy-permitting host or the documented Linux
+  container setup.
+- The next evaluation step is for the user to supply a consented or properly licensed local Taiwan Mandarin
+  dataset with a manifest following the protocol (or approve acquiring one), then run the runner against
+  both engines on the same host and append the reports and gate assessment here.

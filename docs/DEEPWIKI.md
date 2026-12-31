@@ -71,15 +71,21 @@ taiwan-offline-translator-mvp/
 │   │   ├── schemas.py                 # Pydantic request/response models
 │   │   ├── errors.py                  # AppError + error envelope
 │   │   ├── setup_models.py            # explicit download + verification command
+│   │   ├── tinyasr_assets.py          # pinned TinyASR asset manifest/verify/install
+│   │   ├── evaluate.py                # Phase 6 offline evaluation runner + CLI
+│   │   ├── evaluation_metrics.py      # CER/WER tokenisation, chrF, statistics
+│   │   ├── evaluation_report.py       # Markdown report renderer
 │   │   ├── audio/wav.py               # WAV validation/decoding/resampling
 │   │   └── services/
+│   │       ├── asr.py                 # AsrEngine protocol, registry, descriptors
 │   │       ├── demo.py                # 8 canned phrases
-│   │       ├── engines.py             # LocalWhisperAsr, LocalMarianTranslator
+│   │       ├── engines.py             # WhisperAsrEngine, LocalMarianTranslator
+│   │       ├── tinyasr_bridge.py      # ctypes native bridge wrapper (TinyASR)
 │   │       ├── manager.py             # cache check, lazy load-once ModelManager
 │   │       ├── runtime.py             # import probe + device resolution
 │   │       ├── text.py                # OpenCC s2twp converter + fallback
 │   │       └── pipeline.py            # health, translate, process_audio
-│   └── tests/                         # 101 tests, no weights/PyTorch needed
+│   └── tests/                         # 241 tests, no weights/PyTorch needed
 └── web/
     ├── package.json, package-lock.json, tsconfig.json, vite.config.ts, eslint.config.js
     ├── index.html, .env.example
@@ -96,6 +102,7 @@ taiwan-offline-translator-mvp/
 ```
 
 Documentation: [`AUDIT.md`](AUDIT.md), [`DEEPWIKI.md`](DEEPWIKI.md), [`EVALS.md`](EVALS.md),
+[`EVALUATION_PROTOCOL.md`](EVALUATION_PROTOCOL.md), [`TINYASR_INTEGRATION_PLAN.md`](TINYASR_INTEGRATION_PLAN.md),
 [`DEVELOPMENT_IMPLEMENTATION.md`](DEVELOPMENT_IMPLEMENTATION.md), [`adr/`](adr/).
 
 ## 3. Backend
@@ -371,7 +378,7 @@ to `not_found`.
   to the resolved device, set to eval mode, and run under `torch.inference_mode()`. Marian uses
   `num_beams` from the model's generation config (fallback 4). ASR adapters serialise inference with a
   `threading.Lock` acquired with `asr_lock_timeout_s` (default 5 s) and raise `503 backend_busy` on
-  timeout; `LocalMarianTranslator.translate()` holds its own lock. The core API and 157 unit tests run
+  timeout; `LocalMarianTranslator.translate()` holds its own lock. The core API and 241 unit tests run
   without PyTorch or model weights.
 - `ModelManager.list_asr_models()` (used by `GET /models/asr`) combines registry metadata with
   `_asr_status()` per engine (`installed` cache check, runtime probe, active `loaded` flag, state
@@ -396,6 +403,44 @@ to `not_found`.
   TinyASR not installed (or runtime-unavailable if the bridge is also missing).
 - First request after startup loads the required model(s); the UI warns this can take several seconds on
   CPU. Models remain loaded for the process lifetime (TinyASR unloads the previous ASR when selected).
+
+### 3.5 Evaluation runner and protocol (Phase 6)
+
+- **Protocol:** [`EVALUATION_PROTOCOL.md`](EVALUATION_PROTOCOL.md) (version `1.0`) defines consent/license
+  rules, the manifest schema, required Taiwan Mandarin coverage axes, metrics, runner usage, and
+  provisional release gates. No "recommended" badge is granted by code or reports (`report["recommendation"]`
+  is always `"none"`).
+- **`linguatw/evaluate.py`** (standard library only, `python -m linguatw.evaluate`): validates the JSON
+  manifest (`consent_confirmed: true`, non-empty `license`, non-empty `items` with unique `id`, `audio`,
+  `transcript_zh_tw` that may be empty for silence, optional `translation_en`, `speaker`, and non-empty
+  string `conditions`) and checks each local WAV against the product limits (0.25–30 s, ≤10 MB, 16-bit PCM
+  mono/stereo, 8–96 kHz) **before any backend call**. `--validate-only` exits without touching the backend.
+- **Backend transport:** injectable `UrlLibTransport` with proxies disabled calls only local
+  `GET /health`, `GET /models/asr`, and `POST /audio` (multipart always with explicit `asr_model` and WAV
+  file). Preflight requires translation ready (health may be `degraded` while Whisper is missing if TinyASR
+  is ready) and `/models/asr` present (404 → `models_asr_unavailable`). Default evaluates all ready
+  catalog engines and lists unready ones in `skipped_engines`; explicit unknown IDs fail
+  `unknown_asr_engine`; explicit unready IDs fail `engine_not_ready` with the setup command unless
+  `--skip-unready`; no ready engine → `no_ready_engines`. The runner never installs, downloads, falls back,
+  calls `/translate`, or retries requests.
+- **Metrics (`linguatw/evaluation_metrics.py`):** NFKC + casefold normalization; CER tokens are each
+  letter/number character (punctuation/whitespace removed); WER tokens are one token per Han character plus
+  contiguous non-Han letter/digit runs; unit-cost Levenshtein; pooled and mean CER/WER; normalized exact
+  match; empty-reference silence clips yield `null` CER/WER and feed `empty_reference_activation_rate`;
+  chrF (beta=2, n=1..6, 0–100) on `translation_en` vs optional reference (computed from actual ASR
+  output); nearest-rank percentiles. For each engine the report aggregates accuracy, condition-wise
+  breakdowns, first/cold/subsequent/all latency and RTF (wall and server), compressed download metadata,
+  and stability (success/failure rates, error codes, connection/timeout failures, engine echo
+  mismatches/missing, `aborted_early`). `--rss-pid` samples peak backend RSS via a daemon thread
+  (Linux `/proc/<pid>/status` or Windows `K32GetProcessMemoryInfo` working set). `--max-consecutive-failures`
+  (default 3, `0` off) stops an engine early on consecutive request failures.
+- **Report privacy:** aggregate-only by default; never includes transcripts, translations, audio paths,
+  raw error messages, or absolute paths. `--include-items` adds only item IDs and numeric scores/error
+  code. `linguatw/evaluation_report.py` renders the same report to Markdown with an explicit
+  no-recommendation note. The runner uses locally supplied data only and does not retain audio.
+- **Status:** deterministic tests (fake transport, synthetic WAVs) pass; **no real consented Taiwan Mandarin
+  dataset has been run through the runner yet**, so no release-gate accuracy/latency/RAM results exist.
+  Real-model evaluation runs are manual and separate from `pytest`.
 
 ## 4. Frontend
 
@@ -562,7 +607,7 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
 
 ## 6. Testing strategy
 
-- **Backend (`backend/tests/`, 157 tests):** runs without weights or PyTorch. `FakeManager`/fake engines
+- **Backend (`backend/tests/`, 241 tests):** runs without weights or PyTorch. `FakeManager`/fake engines
   verify `/health` state precedence, lazy load-once behavior, model cache checks with monkeypatched cache
   helpers, offline environment flags (including `HF_DATASETS_OFFLINE`), explicit TinyASR setup opt-in,
   cache-path error reporting, checksum/atomic-swap/rollback/cleanup/repeatability/uninstall-isolation
@@ -573,7 +618,12 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
   ASR independence, `/demo` wrapping and honesty, CORS defaults, docs disabled, OpenAPI fields, structured
   404/405 errors, live paired-field validation/echo and nullable defaults, distinct `no_speech` vs
   validation `422` codes, ASR lock timeout → `503 backend_busy`, disconnect → `499 client_disconnected`,
-  and that logs/responses do not leak content. See `docs/EVALS.md`.
+  and that logs/responses do not leak content. Phase 6 adds 84 deterministic tests for evaluation metrics
+  (CER/WER tokenisation, empty-reference silence conventions, chrF, nearest-rank stats, accuracy summaries),
+  manifest/WAV validation, multipart `asr_model` encoding, HTTP/transport error mapping, engine
+  selection/skip/no-auto-install rules, condition/latency/stability aggregation, failure/abort/timeout and
+  echo-mismatch handling, RSS parsing/sampling, Markdown rendering, report privacy (no transcripts/paths),
+  and CLI exit codes/output using fake transports and synthetic WAVs. See `docs/EVALS.md`.
 - **Frontend (`web/src/**/*.test.*`, 12 files / 147 tests):** Vitest + jsdom + Testing Library covering WAV
   encode/resample and recorder guards; VAD boundaries, pre-roll, soft/hard caps and stop flush/discard;
   live capture startup ordering, worklet frames, 48 kHz→16 kHz resampling, mic end, cancel and cleanup
@@ -594,6 +644,10 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
   commands, 20-clip CER smoke run, dead-proxy offline serving test, HTTP curl checks, headless-Chrome
   browser/Demo/offline-shell tests and network capture. These require the downloaded weights and are not
   part of `npm test`/`pytest`.
+- **Phase 6 real evaluation (manual, outside automated tests):** `python -m linguatw.evaluate` requires a
+  locally supplied, consented/licensed manifest and WAVs plus a running local backend with models set up;
+  see [`EVALUATION_PROTOCOL.md`](EVALUATION_PROTOCOL.md). No such dataset run has been executed yet; the
+  earlier 10-clip TinyASR and 20-clip Whisper smokes are preliminary and not protocol results.
 
 ## 7. Setup and operation
 
@@ -642,9 +696,12 @@ backend must bind an address the phone can reach (`LINGUATW_HOST=0.0.0.0` on tru
 
 - **Not an Android app.** No Capacitor shell, APK/AAB, on-device inference runtime, airplane-mode
   translation, or device benchmarks. Responsive web UI + PWA shell only.
-- **Quality unproven.** 20-clip smoke evaluation is not a representative benchmark; translation lacks
-  reference metrics and human review; failures occur on homophones, names/numbers, and ambiguous short
-  phrases.
+- **Quality unproven.** The 20-clip Whisper and 10-clip TinyASR smokes are not representative benchmarks;
+  the Phase 6 protocol and offline runner are implemented and tested, but no consented Taiwan Mandarin
+  dataset has been run through them yet, so selectable-ASR accuracy, latency, RAM, and downstream
+  translation quality remain unmeasured and no engine is "recommended". Translation still lacks
+  reference metrics and human review in the product; failures occur on homophones, names/numbers, and
+  ambiguous short phrases.
 - **Non-speech hallucinations.** Digital silence is gated; tones/noise can still trigger Whisper
   hallucinations (observed in headless fake-audio tests).
 - **Single clip is the default; Live (beta) is flag-gated.** Single clip keeps the 12 s cap and one clip
@@ -662,5 +719,6 @@ backend must bind an address the phone can reach (`LINGUATW_HOST=0.0.0.0` on tru
 - **Phone networking/TLS** is operator-managed; no bundled HTTPS.
 - **History ephemeral**; no export, persistence across reloads, or text-to-speech playback (not
   implemented despite long-term product vision).
-- **Evaluation tooling** lives in the workspace history as a throwaway script/temp files; a committed,
-  reproducible harness and lawful expanded dataset are next steps.
+- **Evaluation tooling** is committed as the Phase 6 protocol + offline runner (`evaluate.py`,
+  `evaluation_metrics.py`, `evaluation_report.py`); a lawful, consented expanded Taiwan Mandarin dataset
+  run and release-gate assessment are still next steps. Earlier one-off smoke scripts remain history only.

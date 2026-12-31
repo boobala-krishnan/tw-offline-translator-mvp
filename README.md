@@ -56,7 +56,7 @@ This project is not a cloud translation app with an offline label. It is a **loc
 - **Honest health/error states** — `/health` reports runtime/installed/loaded readiness per model; the UI explains `Not ready`, `Unreachable`, and microphone permission/secure-context errors, and offers Demo mode
 - **PWA app shell** — a production-only service worker caches same-origin static assets so the UI and Demo mode load offline after the first visit; it never caches or intercepts backend API requests
 
-**Not implemented:** word-by-word/WebSocket/SSE streaming, partial captions, text-to-speech playback, persistent history, Android APK/Capacitor wrap, on-device inference, TLS termination, authentication, fine-tuning, or a committed evaluation suite.
+**Not implemented:** word-by-word/WebSocket/SSE streaming, partial captions, text-to-speech playback, persistent history, Android APK/Capacitor wrap, on-device inference, TLS termination, authentication, fine-tuning, or a published benchmark dataset/results. The repeatable evaluation protocol and offline local runner for selectable ASR engines are implemented ([`docs/EVALUATION_PROTOCOL.md`](docs/EVALUATION_PROTOCOL.md)); no consented Taiwan Mandarin dataset has been run through them yet and no engine is marked "recommended".
 
 ---
 
@@ -127,7 +127,7 @@ Single clip: one recording = one WAV upload = one response. Live (beta): each de
 | **Translation** | `agentlans/zhtw-en` @ `b7e27028…` (CC-BY-4.0, MarianMT fine-tune) | Local Traditional Chinese → English; serves both `/audio` and `/translate` |
 | **Model runtime** | PyTorch 2.16.0, Transformers 5.27.1, SentencePiece 0.2.3 (`backend/requirements-models.txt`) | CPU works; GPU optional via `LINGUATW_DEVICE` |
 | **Deployment (optional)** | Docker Linux containers + named volume `linguatw-models` | Bypasses Windows Smart App Control blocking PyTorch DLLs; weights stay off the slow 9p bind mount |
-| **Tests** | `pytest` (157) + `ruff`; Vitest (147 in 12 files) + ESLint + `tsc --noEmit` (recorded - see [Verified](#verified-vs-not-verified)) | Mocked/no-network suites plus documented real-model smoke runs |
+| **Tests** | `pytest` (241, including model-free evaluation runner/metrics tests) + `ruff`; Vitest (147 in 12 files) + ESLint + `tsc --noEmit` (recorded - see [Verified](#verified-vs-not-verified)) | Mocked/no-network suites plus documented real-model smoke runs; Phase 6 evaluation runner uses locally supplied data only |
 
 ---
 
@@ -136,7 +136,7 @@ Single clip: one recording = one WAV upload = one response. Live (beta): each de
 ```text
 taiwan-offline-translator-mvp/
 ├── backend/                 ← FastAPI app, model manager/engines, WAV decoder,
-│                               setup command, 157 tests, Dockerfile
+│                               setup command, evaluation runner, 241 tests, Dockerfile
 ├── web/                     ← React + TypeScript + Vite mobile UI: single-clip/live
 │   │                           capture, VAD, queue, ASR selector, 147 tests (12 files), PWA shell
 │   └── src/
@@ -144,11 +144,13 @@ taiwan-offline-translator-mvp/
 │       ├── audio/           # recorder, WAV encode, VAD segmenter
 │       └── live/            # segment queue and live session logic
 ├── docs/
-│   ├── adr/                 # 6 Architecture Decision Records (+ index)
+│   ├── adr/                 # 7 Architecture Decision Records (+ index)
 │   ├── AUDIT.md             # Phase 0 audit
 │   ├── DEVELOPMENT_IMPLEMENTATION.md   # product/implementation source of truth
 │   ├── DEEPWIKI.md          # architecture, APIs, configuration
+│   ├── EVALUATION_PROTOCOL.md  # Taiwan Mandarin ASR evaluation protocol (Phase 6)
 │   ├── EVALS.md             # evaluation & verification report
+│   ├── TINYASR_INTEGRATION_PLAN.md     # selectable-ASR phases/results
 │   └── live-translation-plan-v2.md     # options behind ADR 0006
 ├── assets/                  ← branding (icon, wordmark), final app screenshots, concept art
 ├── docker-compose.yml       ← optional Linux CPU backend on a Docker named model volume
@@ -358,7 +360,8 @@ Full commands, outputs and failure examples are in [`docs/EVALS.md`](docs/EVALS.
 
 | Checked on the build host (Windows, CPU) | Not verified / not included |
 |---|---|
-| `pytest`: **157 passed**; `ruff check .`: clean | Human zh-TW speech via a physical microphone or phone (Single clip or Live) |
+| `pytest`: **241 passed** (157 prior + 84 model-free Phase 6 evaluation tests); `ruff check .`: clean | Human zh-TW speech via a physical microphone or phone (Single clip or Live) |
+| Phase 6 evaluation protocol + offline runner: manifest/WAV validation, explicit engine selection/no auto-install, CER/WER/chrF, condition/latency/stability aggregation, CLI/report tests with fake transport and synthetic WAVs | Real consented Taiwan Mandarin dataset run through the protocol; no release-gate accuracy, latency, RAM, or translation-quality results exist yet (earlier 10/20-clip smokes are preliminary only) |
 | `npm run typecheck`, `npm run lint`: clean | Any physical Android device/browser; `adb reverse`/LAN/TLS setup |
 | `npm test`: **147 passed** (12 files), including VAD, live capture, queue, ASR model selector/status, repetition guard and mobile App flow tests with mocked audio/API | Live-mode Phase 0 latency gate freshly measured with real models; real-microphone live session; 10-minute real-time soak |
 | `npm run build`: production bundle succeeds | Translation quality metrics (BLEU/COMET) or human adequacy ratings |
@@ -413,7 +416,7 @@ cd web; npm run typecheck; npm run lint; npm test; npm run build
 
 **Recorded on the build host during MVP validation** (see [Verified vs. not verified](#verified-vs-not-verified) and [`docs/EVALS.md`](docs/EVALS.md)):
 
-- Backend: **157 passed**, `ruff check .` clean
+- Backend: **241 passed**, `ruff check .` clean (157 before Phase 6; +84 deterministic evaluation protocol/runner tests)
 - Frontend: **147 passed** across 12 files (including VAD, live capture, queue, speech recognition model selector/status, repetition guard, and mobile App flow tests), `typecheck`/`lint`/`build` clean
 
 Re-run the commands above on your machine before citing counts for your environment; live-mode and device behaviours still rely on mocked audio until the pending real-microphone/Android checks are done.
@@ -424,7 +427,7 @@ Re-run the commands above on your machine before citing counts for your environm
 
 - **ADR 0006 follow-up** — fresh end-of-speech → card latency measurement (p95 ≤ 4.0 s gate) on real Mandarin speech, plus manual microphone/noise/10-minute-soak checks, before `VITE_LINGUATW_LIVE_MODE` defaults on
 - **ADR 0004 backlog (Phase 4)** — choose an on-device inference runtime (native bindings vs WASM) from measurements, app-private model storage, then a signed APK/AAB verified in airplane mode on physical devices
-- **Quality evaluation** — BLEU/COMET or human adequacy ratings and ASR error analysis; none are claimed today (see [`docs/EVALS.md`](docs/EVALS.md))
+- **Quality evaluation** — collect or approve a consented/licensed Taiwan Mandarin dataset and run the Phase 6 protocol/runner (`docs/EVALUATION_PROTOCOL.md`); COMET/BLEU or human adequacy ratings and release-gate assessment are still pending, and none are claimed today (see [`docs/EVALS.md`](docs/EVALS.md))
 - **Persistent history** — only with explicit user control; today history is tab-memory only ([ADR 0005](docs/adr/0005-honest-demo-and-health.md))
 - **Compressed uploads / streaming** — any WebSocket/SSE partials, overlap handling, or background recording require a new ADR; none are claimed by the current records
 
@@ -435,6 +438,8 @@ Re-run the commands above on your machine before citing counts for your environm
 - [Architecture Decision Records](docs/adr/README.md) — the six decisions behind this design, indexed with evidence status
 - [DeepWiki: architecture, APIs, configuration, frontend, privacy](docs/DEEPWIKI.md)
 - [Evaluation & verification report with exact results and limits](docs/EVALS.md)
+- [Taiwan Mandarin evaluation protocol and offline runner usage (Phase 6)](docs/EVALUATION_PROTOCOL.md)
+- [TinyASR selectable-ASR integration plan and phase results](docs/TINYASR_INTEGRATION_PLAN.md)
 - [Phase 0 audit: missing artifacts, model/license verification, risks](docs/AUDIT.md)
 - [Development & implementation plan (clearly labelled reconstruction)](docs/DEVELOPMENT_IMPLEMENTATION.md)
 - [Live translation design plan v2](docs/live-translation-plan-v2.md) and [ADR 0006: browser VAD + sequential `/audio`](docs/adr/0006-live-translation-client-vad.md)

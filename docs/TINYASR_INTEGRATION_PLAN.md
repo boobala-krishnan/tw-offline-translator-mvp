@@ -1,6 +1,6 @@
 # TinyASR Integration Plan — Selectable Local ASR Engines
 
-Status: **Phases 0–5 implemented; real TinyASR build, asset install, and Linux smoke verified (2026-12-30); Phases 6–8 pending.** Decision record:
+Status: **Phases 0–6 implemented; real TinyASR build, asset install, and Linux smoke verified (2026-12-30); Phase 6 protocol/runner verified with deterministic tests (2026-12-31) and a consented Taiwan Mandarin dataset run still pending; Phases 7–8 pending.** Decision record:
 [`docs/adr/0007-selectable-asr-engines.md`](adr/0007-selectable-asr-engines.md).
 
 This document records the Phase 0 baseline, the verified TinyASR facts, the chosen architecture and
@@ -443,6 +443,36 @@ After explicit user approval for the toolchain build and pinned asset download:
   selector/status/validation/no-fallback/old-backend/live/demo flows), `npm run typecheck` clean,
   `npm run lint` clean, `npm run build` succeeded. Backend untouched (157 tests previously verified).
 
+### Phase 6 result (2026-12-31)
+
+- Added [`docs/EVALUATION_PROTOCOL.md`](EVALUATION_PROTOCOL.md) (protocol version `1.0`) as a repeatable
+  Taiwan Mandarin evaluation protocol linked from `docs/EVALS.md`: consent/license/privacy rules, manifest
+  schema, required coverage axes (native/varied accents; conversation, directions, shopping, food, local
+  place names; Taiwan terms/proper nouns; Mandarin–English code-switching; slow/normal/fast speech; street/
+  restaurant noise, far-field mic, silence; short/medium/long clips within product limits; Traditional
+  Chinese/Taiwan wording), metric definitions, runner usage, privacy behavior, and provisional release
+  gates. No engine is marked "recommended".
+- Added a standard-library-only offline runner in `backend/linguatw/`: `evaluate.py` (CLI
+  `python -m linguatw.evaluate`), `evaluation_metrics.py` (CER/WER tokenisation, Levenshtein, chrF,
+  nearest-rank percentiles), and `evaluation_report.py` (Markdown summary). The runner validates a
+  consent-gated manifest and local WAV files before any backend call, preflights local `/health` and
+  `GET /models/asr`, evaluates ready engines (default all ready; explicit unready requires
+  `--skip-unready`; never installs/downloads/falls back), sends explicit `asr_model` per `/audio` request,
+  and reports accuracy, condition-wise error rates, downstream translation chrF from actual ASR output,
+  first/cold/subsequent/all latency+RTF, best-effort peak RSS (`--rss-pid`), compressed storage metadata,
+  and stability/error/echo/abort counts. Reports are aggregate-only by default (no transcripts or audio
+  paths); `--include-items` adds only item IDs and numeric scores. `"recommendation"` is always `"none"`.
+- Added 84 model-free deterministic tests (`backend/tests/test_evaluation_metrics.py`,
+  `test_evaluate.py`, `test_evaluate_runner.py`) with fake transports and synthetic WAVs. Verification from
+  `backend/`: `pytest -o addopts= -q` **241 passed in 13.66 s** (157 prior + 84 new), `ruff check .` clean.
+- **No real consented Taiwan Mandarin dataset run has been executed yet.** The earlier 10-clip TinyASR
+  Linux-container smoke (above) and 20-clip Whisper smoke (`docs/EVALS.md` §4) are preliminary only and
+  are not Phase 6 evaluation results. A release-gate dataset (protocol §2.3: ≥300 speech + ≥20 silence
+  clips, ≥20 speakers, bucket coverage) and its consent/license record must be supplied locally by the
+  user before running the runner against both engines and recording results in `docs/EVALS.md`. The
+  TinyASR accuracy claims therefore remain unmeasured, and host-native Windows TinyASR still requires a
+  policy-permitting host or the Linux container.
+
 ---
 
 ## 4. Phase plan and gates
@@ -455,7 +485,7 @@ After explicit user approval for the toolchain build and pinned asset download:
 | 3 | API selection (`asr_model`), `/models/asr`, response metadata, `/health` compatibility, OpenAPI/tests | **Implemented**; 422/503/500 mapping, default parity, no downloads/loads in discovery, no path leakage; stop for review/commit |
 | 4 | Setup flag + checksum/atomic install/repeatability + docs for uninstall + tests | **Implemented**; 157 backend tests passed, Ruff clean; explicit opt-in, integrity/rollback/repeatability, offline-lock, uninstall docs; stop for review/commit |
 | 5 | Frontend model list/selector/status/metadata/error handling + tests | **Done**; 147 frontend tests passed (12 files), typecheck/lint/build clean; Settings selector, card engine metadata, explicit Whisper action with no auto fallback, old-backend/demo handling; stop for review/commit |
-| 6 | Taiwan Mandarin evaluation protocol + optional local runner | Protocol merged; no unmeasured accuracy claims; stop for review/commit |
+| 6 | Taiwan Mandarin evaluation protocol + optional local runner | **Done (tooling)**; 241 backend tests passed (157 prior + 84 new), Ruff clean; protocol + offline stdlib runner + deterministic tests; no consented Taiwan Mandarin dataset run yet; no "recommended" badge; stop for review/commit |
 | 7 | Privacy/offline/security audit + tests/manual checklist | Offline evidence documented; service worker excludes API; stop for review/commit |
 | 8 | Docs, release notes, checklist, notices, final handoff report | Docs consistent with measured state; full checks recorded; stop for review/commit |
 
