@@ -81,6 +81,61 @@ describe('createApiClient', () => {
     expect(api.baseUrl).toBe('http://127.0.0.1:8000');
   });
 
+  it('calls GET /models/asr and returns the typed local engine catalog', async () => {
+    const models = {
+      default: 'whisper-small',
+      engines: [
+        {
+          id: 'whisper-small',
+          name: 'Whisper Small',
+          family: 'Whisper',
+          runtime: 'PyTorch + Transformers',
+          language: 'zh (Mandarin)',
+          script: 'Traditional Chinese',
+          offline: true,
+          download_bytes: 966995080,
+          download_label: '~967 MB',
+          ram_note: 'Not measured locally',
+          source: 'openai/whisper-small@rev',
+          license: 'Apache-2.0',
+          attribution: 'OpenAI Whisper',
+          installed: true,
+          dependencies_available: true,
+          loaded: false,
+          ready: true,
+          state: 'ready' as const,
+          setup: 'python -m linguatw.setup_models',
+        },
+      ],
+    };
+    const fetchMock = vi.fn<FetchLike>(async () => jsonResponse(models));
+    const api = createApiClient('http://127.0.0.1:8000/', fetchMock);
+
+    expect(await api.getAsrModels()).toEqual(models);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('http://127.0.0.1:8000/models/asr');
+    expect(init?.method).toBe('GET');
+    expect(new Headers(init?.headers).get('accept')).toBe('application/json');
+  });
+
+  it('appends a trimmed asr_model field only when explicitly selected', async () => {
+    const fetchMock = vi.fn<FetchLike>(async () => jsonResponse(audioBody));
+    const api = createApiClient('http://127.0.0.1:8000', fetchMock);
+    const blob = new Blob(['RIFF'], { type: 'audio/wav' });
+
+    await api.analyzeAudio(blob, 'clip.wav', { asrModel: '  tinyasr-zh-traditional  ' });
+    const explicitForm = fetchMock.mock.calls[0]![1]?.body as FormData;
+    expect(explicitForm.get('asr_model')).toBe('tinyasr-zh-traditional');
+
+    await api.analyzeAudio(blob, 'clip.wav', { asrModel: '   ' });
+    const blankForm = fetchMock.mock.calls[1]![1]?.body as FormData;
+    expect(blankForm.has('asr_model')).toBe(false);
+
+    await api.analyzeAudio(blob, 'clip.wav');
+    const omittedForm = fetchMock.mock.calls[2]![1]?.body as FormData;
+    expect(omittedForm.has('asr_model')).toBe(false);
+  });
+
   it('uploads audio as multipart field "file" with a WAV filename and no manual content type', async () => {
     const fetchMock = vi.fn<FetchLike>(async () => jsonResponse(audioBody));
     const api = createApiClient('http://127.0.0.1:8000', fetchMock);

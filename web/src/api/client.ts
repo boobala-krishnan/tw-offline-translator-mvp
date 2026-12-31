@@ -1,4 +1,5 @@
 import type {
+  AsrModelsResponse,
   AudioResponse,
   DemoResponse,
   ErrorEnvelope,
@@ -36,11 +37,14 @@ export interface AnalyzeAudioOptions extends RequestOptions {
   /** Optional paired live fields echoed back by the backend. */
   clientSegmentId?: string;
   sequence?: number;
+  /** Explicit local ASR engine ID; omitted means the backend default (Whisper). */
+  asrModel?: string;
 }
 
 export interface LinguaTwApi {
   readonly baseUrl: string;
   getHealth(options?: RequestOptions): Promise<HealthResponse>;
+  getAsrModels(options?: RequestOptions): Promise<AsrModelsResponse>;
   analyzeAudio(audio: Blob, filename?: string, options?: AnalyzeAudioOptions): Promise<AudioResponse>;
   translate(text: string, options?: RequestOptions): Promise<TranslateResponse>;
   demo(index: number, options?: RequestOptions): Promise<DemoResponse>;
@@ -155,6 +159,16 @@ export function createApiClient(
         options,
       );
     },
+    getAsrModels(options) {
+      return request<AsrModelsResponse>(
+        fetchImpl,
+        `${baseUrl}/models/asr`,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        HEALTH_TIMEOUT_MS,
+        baseUrl,
+        options,
+      );
+    },
     analyzeAudio(audio, filename = 'linguatw-recording.wav', options) {
       const form = new FormData();
       form.append('file', audio, filename);
@@ -163,6 +177,10 @@ export function createApiClient(
       }
       if (options?.sequence !== undefined) {
         form.append('sequence', String(options.sequence));
+      }
+      const asrModel = options?.asrModel?.trim();
+      if (asrModel) {
+        form.append('asr_model', asrModel);
       }
       return request<AudioResponse>(
         fetchImpl,

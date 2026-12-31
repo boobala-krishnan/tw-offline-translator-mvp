@@ -16,6 +16,8 @@ export interface StatusBannerProps {
   onRetry?: () => void;
   onOpenDemo?: () => void;
   onSwitchToLocal?: () => void;
+  /** Explicit user action when the selected ASR engine is not ready. */
+  onUseInstalledWhisper?: () => void;
 }
 
 export function StatusBanner({
@@ -33,6 +35,7 @@ export function StatusBanner({
   onRetry,
   onOpenDemo,
   onSwitchToLocal,
+  onUseInstalledWhisper,
 }: StatusBannerProps) {
   if (mode === 'demo') {
     return (
@@ -82,6 +85,15 @@ export function StatusBanner({
                 className="banner__btn banner__btn--danger-solid"
               >
                 Retry
+              </button>
+            ) : null}
+            {onUseInstalledWhisper ? (
+              <button
+                type="button"
+                onClick={onUseInstalledWhisper}
+                className="banner__btn banner__btn--danger"
+              >
+                Use installed Whisper
               </button>
             ) : null}
             {onOpenDemo ? (

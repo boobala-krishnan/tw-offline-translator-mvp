@@ -1,6 +1,6 @@
 # TinyASR Integration Plan — Selectable Local ASR Engines
 
-Status: **Phases 0–4 implemented; real TinyASR build, asset install, and Linux smoke verified (2026-12-30); Phases 5–8 pending.** Decision record:
+Status: **Phases 0–5 implemented; real TinyASR build, asset install, and Linux smoke verified (2026-12-30); Phases 6–8 pending.** Decision record:
 [`docs/adr/0007-selectable-asr-engines.md`](adr/0007-selectable-asr-engines.md).
 
 This document records the Phase 0 baseline, the verified TinyASR facts, the chosen architecture and
@@ -417,6 +417,32 @@ After explicit user approval for the toolchain build and pinned asset download:
   `backend/.env.example`. No model weights were downloaded in this phase; serving remains
   offline-locked and empty-cache behavior remains not installed/503.
 
+### Phase 5 result (2026-12-31)
+
+- Added `GET /models/asr` to the typed frontend client (`getAsrModels`) and optional
+  `asr_model` multipart field on `POST /audio` (omitted/blank keeps the default Whisper request
+  unchanged). Added `AsrEngineInfo`/`AsrModelsResponse` types plus optional `asr_engine`,
+  `asr_engine_name`, and `asr_runtime` response fields for older-backend compatibility.
+- Settings & Privacy now has a **Speech recognition model** section listing local engines as radios with
+  display name, language, script, download size label, status (`Ready`, `Not installed`, `Loading`,
+  `Unavailable`, `Error`), setup command when not ready, and a warm-up hint after switching.
+  Selection is validated with a fresh `GET /models/asr` before updating the session-only preference;
+  invalid or failed validation leaves the previous selection unchanged. No `localStorage` is used,
+  transcription/audio remain in-memory only, and translation model selection stays separate.
+- A selected engine that is not ready keeps the preference but disables recording, shows the setup
+  guidance, and offers an explicit **Use installed Whisper** action (`StatusBanner` also offers it on a
+  failed request). There is no automatic fallback. Older backends without `/models/asr` (404) show an
+  honest disabled default-Whisper row and keep working on default Whisper; catalog/validation failures
+  show actionable errors and retry.
+- `EntryCard` Details show the ASR engine name and runtime when returned by the backend; legacy
+  responses still show `asr_model`. Demo mode stays canned and never shows ASR engine metadata or claims
+  TinyASR. New `web/src/asr.ts` holds status helpers. Live mode passes the selected engine through
+  `SegmentQueue` to every segment request.
+- Frontend verification: `npm test -- --run` **147 passed across 12 files** (127 prior + 20 new tests:
+  `asr.test.ts`, client catalog/`asr_model`, error hints, segment queue pass-through, and App
+  selector/status/validation/no-fallback/old-backend/live/demo flows), `npm run typecheck` clean,
+  `npm run lint` clean, `npm run build` succeeded. Backend untouched (157 tests previously verified).
+
 ---
 
 ## 4. Phase plan and gates
@@ -428,7 +454,7 @@ After explicit user approval for the toolchain build and pinned asset download:
 | 2 | TinyASR bridge crate + setup assets/`--with-tinyasr` + `TinyAsrEngine` (C ABI, local files, errors, lifecycle) + tests; real smoke only if toolchain + approved download available | **Implemented and smoke-verified on Linux**; 125 backend tests passed, Ruff clean; real Linux `.so` build, verified asset install, 10-clip smoke with measured CER/latency/RSS recorded above; Windows DLL built but host policy blocks loading; stop for review/commit |
 | 3 | API selection (`asr_model`), `/models/asr`, response metadata, `/health` compatibility, OpenAPI/tests | **Implemented**; 422/503/500 mapping, default parity, no downloads/loads in discovery, no path leakage; stop for review/commit |
 | 4 | Setup flag + checksum/atomic install/repeatability + docs for uninstall + tests | **Implemented**; 157 backend tests passed, Ruff clean; explicit opt-in, integrity/rollback/repeatability, offline-lock, uninstall docs; stop for review/commit |
-| 5 | Frontend model list/selector/status/metadata/error handling + tests | Settings, cards, no fallback, old-backend handling, mobile/a11y; stop for review/commit |
+| 5 | Frontend model list/selector/status/metadata/error handling + tests | **Done**; 147 frontend tests passed (12 files), typecheck/lint/build clean; Settings selector, card engine metadata, explicit Whisper action with no auto fallback, old-backend/demo handling; stop for review/commit |
 | 6 | Taiwan Mandarin evaluation protocol + optional local runner | Protocol merged; no unmeasured accuracy claims; stop for review/commit |
 | 7 | Privacy/offline/security audit + tests/manual checklist | Offline evidence documented; service worker excludes API; stop for review/commit |
 | 8 | Docs, release notes, checklist, notices, final handoff report | Docs consistent with measured state; full checks recorded; stop for review/commit |

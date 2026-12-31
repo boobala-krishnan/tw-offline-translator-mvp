@@ -58,6 +58,9 @@ function makeApi(analyze: AnalyzeImpl) {
     getHealth: vi.fn(async () => {
       throw new Error('not used');
     }),
+    getAsrModels: vi.fn(async () => {
+      throw new Error('not used');
+    }),
     analyzeAudio,
     translate: vi.fn(async () => {
       throw new Error('not used');
@@ -210,6 +213,48 @@ describe('SegmentQueue — sequential processing', () => {
       acceptedCount: 3,
       skippedCount: 0,
     });
+  });
+
+  it('passes the selected asrModel to every queued request and omits it otherwise', async () => {
+    const { api, analyzeAudio } = makeApi(async (_audio, _filename, options) =>
+      makeResponse(options),
+    );
+    const observed = collectCallbacks();
+    const explicit = new SegmentQueue({
+      api,
+      callbacks: observed.callbacks,
+      backoffMs: noBackoff,
+      asrModel: '  tinyasr-zh-traditional  ',
+    });
+    explicit.enqueue(makeSegment(0));
+    await settle();
+    explicit.enqueue(makeSegment(1));
+    await settle();
+
+    expect(analyzeAudio).toHaveBeenCalledTimes(2);
+    expect(analyzeAudio.mock.calls[0]![2]).toMatchObject({
+      asrModel: 'tinyasr-zh-traditional',
+      sequence: 0,
+    });
+    expect(analyzeAudio.mock.calls[1]![2]).toMatchObject({
+      asrModel: 'tinyasr-zh-traditional',
+      sequence: 1,
+    });
+
+    const defaults = new SegmentQueue({ api, callbacks: observed.callbacks, backoffMs: noBackoff });
+    defaults.enqueue(makeSegment(2));
+    await settle();
+    expect(analyzeAudio.mock.calls[2]![2]).not.toHaveProperty('asrModel');
+
+    const blank = new SegmentQueue({
+      api,
+      callbacks: observed.callbacks,
+      backoffMs: noBackoff,
+      asrModel: '   ',
+    });
+    blank.enqueue(makeSegment(3));
+    await settle();
+    expect(analyzeAudio.mock.calls[3]![2]).not.toHaveProperty('asrModel');
   });
 
   it('keeps pending depth up to four and overflows when a fifth queued segment arrives', async () => {

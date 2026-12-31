@@ -15,6 +15,33 @@ export interface ModelsStatus {
   translation: ModelStatus;
 }
 
+export interface AsrEngineInfo {
+  id: string;
+  name: string;
+  family: string;
+  runtime: string;
+  language: string;
+  script: string;
+  offline: boolean;
+  download_bytes: number;
+  download_label: string;
+  ram_note: string;
+  source: string;
+  license: string;
+  attribution: string;
+  installed: boolean;
+  dependencies_available: boolean;
+  loaded: boolean;
+  ready: boolean;
+  state: ModelState;
+  setup: string;
+}
+
+export interface AsrModelsResponse {
+  default: string;
+  engines: AsrEngineInfo[];
+}
+
 export interface DeviceStatus {
   requested: string;
   resolved: string;
@@ -63,6 +90,10 @@ export interface AudioResponse {
   transcript_zh_tw: string;
   translation_en: string;
   asr_model: string;
+  /** Additive engine fields; optional for compatibility with older backends. */
+  asr_engine?: string;
+  asr_engine_name?: string;
+  asr_runtime?: string;
   translation_model: string;
   audio_duration_ms: number;
   traditional_conversion: 'opencc-s2twp' | 'none';

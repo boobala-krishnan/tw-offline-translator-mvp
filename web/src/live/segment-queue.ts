@@ -56,6 +56,8 @@ export interface SegmentQueueCallbacks {
 export interface SegmentQueueOptions {
   api: LinguaTwApi;
   callbacks?: SegmentQueueCallbacks;
+  /** Explicit local ASR engine ID; omitted keeps the backend default (Whisper). */
+  asrModel?: string;
   maxPending?: number;
   maxAccepted?: number;
   coldStartTimeoutMs?: number;
@@ -112,6 +114,7 @@ export class SegmentQueue {
   private readonly warmTimeoutMs: number;
   private readonly backoffHttpMs: number;
   private readonly backoffNetworkMs: number;
+  private readonly asrModel: string | undefined;
 
   private pending: LiveSegment[] = [];
   private inFlight: LiveSegment | null = null;
@@ -139,6 +142,7 @@ export class SegmentQueue {
     this.warmTimeoutMs = options.warmTimeoutMs ?? LIVE_WARM_TIMEOUT_MS;
     this.backoffHttpMs = options.backoffMs?.http ?? HTTP_RETRY_BACKOFF_MS;
     this.backoffNetworkMs = options.backoffMs?.network ?? NETWORK_RETRY_BACKOFF_MS;
+    this.asrModel = options.asrModel?.trim() || undefined;
   }
 
   get snapshot(): SegmentQueueSnapshot {
@@ -336,6 +340,7 @@ export class SegmentQueue {
           timeoutMs: segment.sequence === 0 ? this.coldStartTimeoutMs : this.warmTimeoutMs,
           clientSegmentId: segment.clientSegmentId,
           sequence: segment.sequence,
+          ...(this.asrModel ? { asrModel: this.asrModel } : {}),
         });
         if (this.cancelled) {
           return 'cancelled';

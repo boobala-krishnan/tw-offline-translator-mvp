@@ -19,9 +19,11 @@ const API_HINTS: Record<string, string> = {
   timeout:
     'The first request after startup can be slow while models load on CPU. Check the backend console and retry.',
   model_not_installed:
-    "In backend/, run 'python -m linguatw.setup_models' once to download model weights, then retry.",
+    "In backend/, run 'python -m linguatw.setup_models' once (or add '--with-tinyasr' for the optional TinyASR assets) on the backend host, then retry.",
   runtime_unavailable:
-    'Install backend/requirements-models.txt on the backend host, confirm PyTorch imports, then restart the backend.',
+    'Install backend/requirements-models.txt for Whisper, or build the pinned TinyASR native bridge on the backend host, then restart the backend.',
+  unknown_asr_model:
+    'The selected speech recognition model is not recognized by this backend. Open Settings and choose an available speech model.',
   no_speech: 'Move closer to the microphone and speak a full phrase in Taiwan Mandarin.',
   audio_too_short: 'Tap start, wait a moment, then speak a full phrase before stopping.',
   audio_too_long: 'Record a shorter phrase (under 30 seconds).',
@@ -31,7 +33,8 @@ const API_HINTS: Record<string, string> = {
   inference_failed: 'Check the backend console for errors (no audio or text is logged) and retry.',
   internal_error: 'Check the backend console for errors and retry.',
   invalid_response: 'Check that the configured API URL points to the LinguaTW backend.',
-  not_found: 'Check that the configured API URL points to the LinguaTW backend and that it is up to date.',
+  not_found:
+    'Check that the configured API URL points to the LinguaTW backend and that it is up to date (older backends lack /models/asr).',
 };
 
 export function describeApiError(error: unknown, apiBaseUrl: string): UiError {

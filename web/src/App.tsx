@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, createApiClient, normalizeBaseUrl, type LinguaTwApi } from './api/client';
+import type { AudioResponse } from './api/types';
+import {
+  DEFAULT_ASR_ENGINE_ID,
+  engineStateLabel,
+  findAsrEngine,
+  isEngineReady,
+  type AsrCatalogState,
+  type AsrStatusLabel,
+} from './asr';
 import {
   createLiveSessionId,
   startLiveCapture as defaultStartLiveCapture,
@@ -182,6 +191,11 @@ export default function App({
   const [showTimings, setShowTimings] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [asrCatalog, setAsrCatalog] = useState<AsrCatalogState>({ status: 'loading' });
+  const [selectedAsrEngine, setSelectedAsrEngine] = useState(DEFAULT_ASR_ENGINE_ID);
+  const [validatingAsrEngineId, setValidatingAsrEngineId] = useState<string | null>(null);
+  const [asrWarmupEngineId, setAsrWarmupEngineId] = useState<string | null>(null);
+  const [asrSelectionError, setAsrSelectionError] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
 
@@ -192,6 +206,8 @@ export default function App({
   const startedAt = useRef(0);
   const autoStopRequested = useRef(false);
   const healthRequestId = useRef(0);
+  const asrRequestId = useRef(0);
+  const asrSelectRequestId = useRef(0);
   /** Incremented whenever the current capture is invalidated (mode switch, new capture). */
   const captureGeneration = useRef(0);
   /** Incremented for every microphone start attempt; stale attempts are cancelled. */
@@ -205,6 +221,46 @@ export default function App({
   const liveStartedAtRef = useRef(0);
   const liveDrainReasonRef = useRef<LiveDrainReason | null>(null);
   const liveLimitStopRef = useRef(false);
+
+  const catalogModels = asrCatalog.status === 'ready' ? asrCatalog.models : null;
+  const selectedEngineInfo = findAsrEngine(catalogModels, selectedAsrEngine);
+  const healthOnline = connection.status === 'online';
+  const translationReady =
+    healthOnline && connection.health.models.translation.ready;
+  const selectedAsrReady =
+    asrCatalog.status === 'ready'
+      ? isEngineReady(selectedEngineInfo)
+      : selectedAsrEngine === DEFAULT_ASR_ENGINE_ID &&
+        healthOnline &&
+        connection.health.models.asr.ready;
+  const localModelsReady = healthOnline && translationReady && selectedAsrReady;
+  const whisperReady =
+    asrCatalog.status === 'ready'
+      ? isEngineReady(findAsrEngine(catalogModels, DEFAULT_ASR_ENGINE_ID))
+      : healthOnline && connection.health.models.asr.ready;
+  const selectedAsrParam =
+    selectedAsrEngine === DEFAULT_ASR_ENGINE_ID ? undefined : selectedAsrEngine;
+  const selectedAsrLabel =
+    selectedEngineInfo?.name ??
+    (selectedAsrEngine === DEFAULT_ASR_ENGINE_ID ? 'Whisper Small' : selectedAsrEngine);
+  const selectedAsrStatus: AsrStatusLabel = (() => {
+    if (asrCatalog.status === 'ready') {
+      if (!selectedEngineInfo) return 'Error';
+      if (validatingAsrEngineId === selectedEngineInfo.id) return 'Loading';
+      if (!isEngineReady(selectedEngineInfo)) {
+        return engineStateLabel(selectedEngineInfo.state);
+      }
+      if (asrWarmupEngineId === selectedEngineInfo.id) return 'Loading';
+      return 'Ready';
+    }
+    if (asrCatalog.status === 'loading' && selectedAsrEngine === DEFAULT_ASR_ENGINE_ID) {
+      return 'Loading';
+    }
+    if (selectedAsrEngine === DEFAULT_ASR_ENGINE_ID && healthOnline) {
+      return engineStateLabel(connection.health.models.asr.state);
+    }
+    return 'Error';
+  })();
 
   const patchLive = useCallback((patch: Partial<LiveSessionView>) => {
     const next = { ...liveRef.current, ...patch };
@@ -222,10 +278,29 @@ export default function App({
     setEntries((previous) => [...previous, complete]);
   }, []);
 
+  const loadAsrCatalog = useCallback(async () => {
+    asrRequestId.current += 1;
+    const requestId = asrRequestId.current;
+    try {
+      const models = await api.getAsrModels();
+      if (asrRequestId.current !== requestId) return;
+      setAsrCatalog({ status: 'ready', models });
+      setAsrSelectionError(null);
+    } catch (caught) {
+      if (asrRequestId.current !== requestId) return;
+      if (caught instanceof ApiError && (caught.code === 'not_found' || caught.status === 404)) {
+        setAsrCatalog({ status: 'unsupported' });
+      } else {
+        setAsrCatalog({ status: 'error', error: describeApiError(caught, baseUrl) });
+      }
+    }
+  }, [api, baseUrl]);
+
   const refreshHealth = useCallback(async () => {
     healthRequestId.current += 1;
     const requestId = healthRequestId.current;
     setConnection({ status: 'checking' });
+    void loadAsrCatalog();
     try {
       const health = await api.getHealth();
       if (healthRequestId.current === requestId) {
@@ -237,7 +312,7 @@ export default function App({
         setConnection({ status: 'offline', message: description.message });
       }
     }
-  }, [api, baseUrl]);
+  }, [api, baseUrl, loadAsrCatalog]);
 
   // Check backend readiness on mount; ignore results that arrive after unmount.
   useEffect(() => {
@@ -254,6 +329,36 @@ export default function App({
         if (!cancelled && healthRequestId.current === requestId) {
           const description = describeApiError(caught, baseUrl);
           setConnection({ status: 'offline', message: description.message });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [api, baseUrl]);
+
+  // Load local ASR metadata (GET /models/asr; metadata/cache checks only, no loads).
+  useEffect(() => {
+    let cancelled = false;
+    asrRequestId.current += 1;
+    const requestId = asrRequestId.current;
+    api.getAsrModels().then(
+      (models) => {
+        if (!cancelled && asrRequestId.current === requestId) {
+          setAsrCatalog({ status: 'ready', models });
+          setAsrSelectionError(null);
+        }
+      },
+      (caught: unknown) => {
+        if (!cancelled && asrRequestId.current === requestId) {
+          if (
+            caught instanceof ApiError &&
+            (caught.code === 'not_found' || caught.status === 404)
+          ) {
+            setAsrCatalog({ status: 'unsupported' });
+          } else {
+            setAsrCatalog({ status: 'error', error: describeApiError(caught, baseUrl) });
+          }
         }
       },
     );
@@ -300,6 +405,72 @@ export default function App({
       toastTimerRef.current = null;
     }, 1500);
   }, []);
+
+  const markAsrUsed = useCallback((result: AudioResponse) => {
+    const usedEngine = result.asr_engine;
+    setAsrWarmupEngineId((current) => {
+      if (current === null) return current;
+      if (usedEngine !== undefined) {
+        return current === usedEngine ? null : current;
+      }
+      return current === DEFAULT_ASR_ENGINE_ID ? null : current;
+    });
+  }, []);
+
+  // Validate a model switch against the backend before updating preference.
+  const selectAsrEngine = useCallback(
+    async (engineId: string) => {
+      asrSelectRequestId.current += 1;
+      const requestId = asrSelectRequestId.current;
+      setValidatingAsrEngineId(engineId);
+      setAsrSelectionError(null);
+      try {
+        const models = await api.getAsrModels();
+        if (asrSelectRequestId.current !== requestId) return;
+        const engine = findAsrEngine(models, engineId);
+        if (!engine) {
+          setAsrSelectionError(
+            'Invalid selection: this backend does not recognize the chosen speech recognition model.',
+          );
+          setAnnouncement('Speech model selection was rejected. The previous model is unchanged.');
+          return;
+        }
+        setAsrCatalog({ status: 'ready', models });
+        setSelectedAsrEngine(engine.id);
+        const ready = isEngineReady(engine);
+        setAsrWarmupEngineId(ready ? engine.id : null);
+        if (ready) {
+          showToast(`Speech model: ${engine.name}`);
+          setAnnouncement(
+            `Speech recognition model switched to ${engine.name}. The model loads on the next translation.`,
+          );
+        } else {
+          setAnnouncement(
+            `${engine.name} is not ready (${engineStateLabel(engine.state)}). Recording stays disabled; no automatic fallback.`,
+          );
+        }
+      } catch (caught) {
+        if (asrSelectRequestId.current !== requestId) return;
+        if (caught instanceof ApiError && (caught.code === 'not_found' || caught.status === 404)) {
+          setAsrCatalog({ status: 'unsupported' });
+          setAsrSelectionError(
+            'This backend does not support speech recognition model selection (/models/asr). Update the backend to switch engines.',
+          );
+        } else {
+          const described = describeApiError(caught, baseUrl);
+          setAsrSelectionError(
+            `Could not validate the selected speech model: ${described.message}`,
+          );
+        }
+        setAnnouncement('Speech model switch could not be validated. The previous model is unchanged.');
+      } finally {
+        if (asrSelectRequestId.current === requestId) {
+          setValidatingAsrEngineId(null);
+        }
+      }
+    },
+    [api, baseUrl, showToast],
+  );
 
   const handleCopy = useCallback(
     async (text: string, label: string) => {
@@ -436,7 +607,7 @@ export default function App({
     if (liveRef.current.phase !== 'idle') {
       return;
     }
-    if (connection.status !== 'online' || !connection.health.models_ready) {
+    if (!localModelsReady) {
       return;
     }
 
@@ -455,6 +626,7 @@ export default function App({
 
     const queue = new SegmentQueue({
       api,
+      ...(selectedAsrParam ? { asrModel: selectedAsrParam } : {}),
       callbacks: {
         onUpdate: (snapshot) => {
           if (liveSessionTokenRef.current !== token) {
@@ -477,6 +649,7 @@ export default function App({
             return;
           }
           liveSeenIdsRef.current.add(segment.clientSegmentId);
+          markAsrUsed(result);
           addEntry({
             source: 'live',
             clientSegmentId: segment.clientSegmentId,
@@ -484,6 +657,9 @@ export default function App({
             translationEn: result.translation_en,
             meta: {
               asrModel: result.asr_model,
+              ...(result.asr_engine ? { asrEngine: result.asr_engine } : {}),
+              ...(result.asr_engine_name ? { asrEngineName: result.asr_engine_name } : {}),
+              ...(result.asr_runtime ? { asrRuntime: result.asr_runtime } : {}),
               translationModel: result.translation_model,
               audioDurationMs: result.audio_duration_ms,
               totalMs: result.timing_ms.total,
@@ -518,6 +694,7 @@ export default function App({
               'backend_busy',
               'model_not_installed',
               'runtime_unavailable',
+              'unknown_asr_model',
               'not_found',
             ].includes(failure.error.code)
           ) {
@@ -667,11 +844,13 @@ export default function App({
     addEntry,
     api,
     baseUrl,
-    connection,
     effectiveLiveEnabled,
     finishLiveSession,
+    localModelsReady,
+    markAsrUsed,
     patchLive,
     refreshHealth,
+    selectedAsrParam,
     startLiveCapture,
   ]);
 
@@ -763,12 +942,12 @@ export default function App({
       return;
     }
     setLiveError(null);
-    if (connection.status === 'online' && connection.health.models_ready) {
+    if (localModelsReady) {
       void handleLiveStart();
     } else {
       void refreshHealth();
     }
-  }, [connection, handleLiveStart, refreshHealth]);
+  }, [handleLiveStart, localModelsReady, refreshHealth]);
 
   // Tab hidden: release the microphone immediately, abort queued/in-flight
   // work, and keep a persistent banner for when the user returns.
@@ -809,10 +988,15 @@ export default function App({
       if (!isCurrent()) {
         return;
       }
-      const result = await api.analyzeAudio(audio, 'linguatw-recording.wav');
+      const result = selectedAsrParam
+        ? await api.analyzeAudio(audio, 'linguatw-recording.wav', {
+            asrModel: selectedAsrParam,
+          })
+        : await api.analyzeAudio(audio, 'linguatw-recording.wav');
       if (!isCurrent()) {
         return;
       }
+      markAsrUsed(result);
       if (modeRef.current === 'local') {
         addEntry({
           source: 'local',
@@ -820,6 +1004,9 @@ export default function App({
           translationEn: result.translation_en,
           meta: {
             asrModel: result.asr_model,
+            ...(result.asr_engine ? { asrEngine: result.asr_engine } : {}),
+            ...(result.asr_engine_name ? { asrEngineName: result.asr_engine_name } : {}),
+            ...(result.asr_runtime ? { asrRuntime: result.asr_runtime } : {}),
             translationModel: result.translation_model,
             audioDurationMs: result.audio_duration_ms,
             totalMs: result.timing_ms.total,
@@ -839,9 +1026,13 @@ export default function App({
       setAnnouncement('Translation did not complete. See the error message for next steps.');
       if (
         caught instanceof ApiError &&
-        ['backend_unreachable', 'model_not_installed', 'runtime_unavailable', 'not_found'].includes(
-          caught.code,
-        )
+        [
+          'backend_unreachable',
+          'model_not_installed',
+          'runtime_unavailable',
+          'unknown_asr_model',
+          'not_found',
+        ].includes(caught.code)
       ) {
         void refreshHealth();
       }
@@ -850,7 +1041,7 @@ export default function App({
         setRecordingState('idle');
       }
     }
-  }, [addEntry, api, baseUrl, refreshHealth]);
+  }, [addEntry, api, baseUrl, markAsrUsed, refreshHealth, selectedAsrParam]);
 
   // Auto-stop once the clip reaches the documented maximum length.
   useEffect(() => {
@@ -868,7 +1059,7 @@ export default function App({
     if (recordingState !== 'idle' || mode !== 'local') {
       return;
     }
-    if (connection.status !== 'online' || !connection.health.models_ready) {
+    if (!localModelsReady) {
       return;
     }
     setError(null);
@@ -898,7 +1089,7 @@ export default function App({
       setError(describeRecorderError(caught));
       setAnnouncement('Recording could not start. See the error message for next steps.');
     }
-  }, [connection, mode, recordingState, startRecording]);
+  }, [localModelsReady, mode, recordingState, startRecording]);
 
   const switchMode = useCallback(
     (next: Mode) => {
@@ -986,11 +1177,32 @@ export default function App({
   const openDemo = useCallback(() => switchMode('demo'), [switchMode]);
   const switchToLocal = useCallback(() => switchMode('local'), [switchMode]);
   const retryHealth = useCallback(() => void refreshHealth(), [refreshHealth]);
+  const handleSelectAsrEngine = useCallback(
+    (engineId: string) => {
+      void selectAsrEngine(engineId);
+    },
+    [selectAsrEngine],
+  );
+  const handleUseInstalledWhisper = useCallback(() => {
+    if (!whisperReady) {
+      return;
+    }
+    if (asrCatalog.status !== 'ready') {
+      setSelectedAsrEngine(DEFAULT_ASR_ENGINE_ID);
+      setAsrWarmupEngineId(null);
+      setAsrSelectionError(null);
+      showToast('Speech model: Whisper Small');
+      setAnnouncement('Switched to the installed default Whisper model.');
+      return;
+    }
+    void selectAsrEngine(DEFAULT_ASR_ENGINE_ID);
+  }, [asrCatalog.status, selectAsrEngine, showToast, whisperReady]);
 
   const showLivePanel = effectiveLiveEnabled && mode === 'local' && localSubmode === 'live';
   const health = toBackendHealth(connection);
-  const modelsReady = connection.status === 'online' && connection.health.models_ready;
-  const modelsNotReady = connection.status === 'online' && !connection.health.models_ready;
+  const modelsNotReady = connection.status === 'online' && !localModelsReady;
+  const showUseWhisperAction =
+    selectedAsrEngine !== DEFAULT_ASR_ENGINE_ID && whisperReady;
 
   const activeError = showLivePanel ? liveError : error;
   const sessionState = deriveLiveSessionState(live, liveBanner, activeError);
@@ -1002,8 +1214,12 @@ export default function App({
       blockedReason = 'Checking backend readiness…';
     } else if (connection.status === 'offline') {
       blockedReason = 'Local backend unreachable. Tap status above or try Demo mode.';
-    } else if (!connection.health.models_ready) {
-      blockedReason = 'Backend models are not ready yet. Demo mode works offline.';
+    } else if (!localModelsReady) {
+      if (selectedAsrEngine !== DEFAULT_ASR_ENGINE_ID && !selectedAsrReady) {
+        blockedReason = `Speech recognition model ${selectedAsrLabel} is not ready (${selectedAsrStatus}). Open Settings to finish setup or choose installed Whisper.`;
+      } else {
+        blockedReason = 'Backend models are not ready yet. Demo mode works offline.';
+      }
     }
   }
 
@@ -1031,13 +1247,13 @@ export default function App({
       handleLiveRetry();
     } else {
       setError(null);
-      if (modelsReady) {
+      if (localModelsReady) {
         void handleStart();
       } else {
         void refreshHealth();
       }
     }
-  }, [handleLiveRetry, handleStart, modelsReady, refreshHealth, showLivePanel]);
+  }, [handleLiveRetry, handleStart, localModelsReady, refreshHealth, showLivePanel]);
 
   const handleToggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : prev === 'dark' ? 'system' : 'light'));
@@ -1075,6 +1291,7 @@ export default function App({
         onRetry={handleRetryBanner}
         onOpenDemo={openDemo}
         onSwitchToLocal={switchToLocal}
+        onUseInstalledWhisper={showUseWhisperAction ? handleUseInstalledWhisper : undefined}
       />
 
       <p className="sr-only" role="status" aria-live="polite">
@@ -1105,7 +1322,7 @@ export default function App({
         isSingleRequesting={recordingState === 'requesting'}
         isSingleProcessing={recordingState === 'processing'}
         singleElapsedMs={elapsedMs}
-        canRecord={modelsReady}
+        canRecord={localModelsReady}
         blockedReason={blockedReason}
         onChangeCaptureMode={switchLocalSubmode}
         onStartLive={() => void handleLiveStart()}
@@ -1125,9 +1342,19 @@ export default function App({
         theme={theme}
         showTimings={showTimings}
         appVersion={APP_CONFIG.version}
+        asrCatalog={asrCatalog}
+        selectedAsrEngine={selectedAsrEngine}
+        validatingAsrEngineId={validatingAsrEngineId}
+        warmingAsrEngineId={asrWarmupEngineId}
+        asrSelectionError={asrSelectionError}
+        whisperReady={whisperReady}
+        modelsReady={localModelsReady}
         onClose={() => setSettingsOpen(false)}
         onChangeMode={switchMode}
         onRecheckBackend={retryHealth}
+        onRetryAsrModels={retryHealth}
+        onSelectAsrEngine={handleSelectAsrEngine}
+        onUseInstalledWhisper={handleUseInstalledWhisper}
         onToggleOrder={handleToggleOrder}
         onToggleTheme={handleToggleTheme}
         onToggleShowTimings={setShowTimings}

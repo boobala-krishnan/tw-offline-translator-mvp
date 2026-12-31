@@ -50,7 +50,7 @@ This project is not a cloud translation app with an offline label. It is a **loc
 - **Local backend speech pipeline** — `POST /audio` accepts one 16 kHz mono/stereo 16-bit PCM WAV clip (0.25–30 s, ≤ 10 MB), transcribes it with local `openai/whisper-small` (`language="zh"`), normalises output to Traditional Chinese with local OpenCC (`s2twp`), and translates to English with local `agentlans/zhtw-en`
 - **Text translation** — `POST /translate` translates Traditional Chinese text with the same local translation model (no ASR)
 - **Explicit offline setup** — `python -m linguatw.setup_models` is the only command that downloads model weights (pinned revisions, ~1.2 GiB); serving is offline-locked by default and never downloads weights during requests
-- **Mobile-first web UI** — `100dvh` app shell with compact `TopBar` (tappable backend status pill, Clear, Settings), conditional `StatusBanner` (Demo strip, background-stop, warmup, queue backlog, fatal error), sticky thumb-zone bottom dock (`Single clip` max 12 s / `Live (beta)`), compact bilingual `#N` cards with `ZH` / `EN` / pair copy, repetition-loop clamp (`detectRepetition()`), collapsible `Details` row, newest-at-bottom default with smart auto-scroll (`New translation` pill), and a `Settings & Privacy` bottom sheet (light/dark/system appearance, card order, inference timings, backend status). History stays in memory only
+- **Mobile-first web UI** — `100dvh` app shell with compact `TopBar` (tappable backend status pill, Clear, Settings), conditional `StatusBanner` (Demo strip, background-stop, warmup, queue backlog, fatal error), sticky thumb-zone bottom dock (`Single clip` max 12 s / `Live (beta)`), compact bilingual `#N` cards with `ZH` / `EN` / pair copy, repetition-loop clamp (`detectRepetition()`), collapsible `Details` row (including ASR engine metadata), newest-at-bottom default with smart auto-scroll (`New translation` pill), and a `Settings & Privacy` bottom sheet (speech recognition model selector with local engine metadata/status and explicit installed-Whisper action, light/dark/system appearance, card order, inference timings, backend status). History and model preference stay in memory only
 - **Live (beta, opt-in)** — browser-side 20 ms-frame VAD groups speech into utterances and uploads one 16 kHz WAV segment at a time to `/audio` (details in [Modes](#modes)); near-live utterance translation, **not word-by-word streaming**
 - **Demo mode** — 8 hand-written canned phrases that work with the backend and network down, always labelled as not produced by a model
 - **Honest health/error states** — `/health` reports runtime/installed/loaded readiness per model; the UI explains `Not ready`, `Unreachable`, and microphone permission/secure-context errors, and offers Demo mode
@@ -127,7 +127,7 @@ Single clip: one recording = one WAV upload = one response. Live (beta): each de
 | **Translation** | `agentlans/zhtw-en` @ `b7e27028…` (CC-BY-4.0, MarianMT fine-tune) | Local Traditional Chinese → English; serves both `/audio` and `/translate` |
 | **Model runtime** | PyTorch 2.16.0, Transformers 5.27.1, SentencePiece 0.2.3 (`backend/requirements-models.txt`) | CPU works; GPU optional via `LINGUATW_DEVICE` |
 | **Deployment (optional)** | Docker Linux containers + named volume `linguatw-models` | Bypasses Windows Smart App Control blocking PyTorch DLLs; weights stay off the slow 9p bind mount |
-| **Tests** | `pytest` (101) + `ruff`; Vitest (127 in 11 files) + ESLint + `tsc --noEmit` (recorded — see [Verified](#verified-vs-not-verified)) | Mocked/no-network suites plus documented real-model smoke runs |
+| **Tests** | `pytest` (157) + `ruff`; Vitest (147 in 12 files) + ESLint + `tsc --noEmit` (recorded - see [Verified](#verified-vs-not-verified)) | Mocked/no-network suites plus documented real-model smoke runs |
 
 ---
 
@@ -136,9 +136,9 @@ Single clip: one recording = one WAV upload = one response. Live (beta): each de
 ```text
 taiwan-offline-translator-mvp/
 ├── backend/                 ← FastAPI app, model manager/engines, WAV decoder,
-│                               setup command, 101 tests, Dockerfile
+│                               setup command, 157 tests, Dockerfile
 ├── web/                     ← React + TypeScript + Vite mobile UI: single-clip/live
-│   │                           capture, VAD, queue, 127 tests (11 files), PWA shell
+│   │                           capture, VAD, queue, ASR selector, 147 tests (12 files), PWA shell
 │   └── src/
 │       ├── components/      # TopBar, StatusBanner, EntryCard, LivePanel, SettingsSheet, …
 │       ├── audio/           # recorder, WAV encode, VAD segmenter
@@ -358,9 +358,9 @@ Full commands, outputs and failure examples are in [`docs/EVALS.md`](docs/EVALS.
 
 | Checked on the build host (Windows, CPU) | Not verified / not included |
 |---|---|
-| `pytest`: **101 passed**; `ruff check .`: clean | Human zh-TW speech via a physical microphone or phone (Single clip or Live) |
+| `pytest`: **157 passed**; `ruff check .`: clean | Human zh-TW speech via a physical microphone or phone (Single clip or Live) |
 | `npm run typecheck`, `npm run lint`: clean | Any physical Android device/browser; `adb reverse`/LAN/TLS setup |
-| `npm test`: **127 passed** (11 files), including VAD, live capture, queue, repetition guard and mobile App flow tests with mocked audio/API | Live-mode Phase 0 latency gate freshly measured with real models; real-microphone live session; 10-minute real-time soak |
+| `npm test`: **147 passed** (12 files), including VAD, live capture, queue, ASR model selector/status, repetition guard and mobile App flow tests with mocked audio/API | Live-mode Phase 0 latency gate freshly measured with real models; real-microphone live session; 10-minute real-time soak |
 | `npm run build`: production bundle succeeds | Translation quality metrics (BLEU/COMET) or human adequacy ratings |
 | Real pinned weights downloaded (2026-12-20); Linux CPU container (Docker) `/health` `models_ready: true`, real `/audio` HTTP 200 (English 5 s smoke clip, warm ~2.3–3.5 s); 101 tests + ruff pass in container | Mandarin speech via real microphone in a live session; fresh Phase 0 end-of-speech → card latency gate (native Windows `import torch` is blocked by Application Control) |
 | Headless Chrome mobile smoke: record fake mic → `/audio` 200 → Local result card | Desktop clipboard copy success (headless showed "Copy failed"; unit test covers the mocked success path) |
@@ -413,8 +413,8 @@ cd web; npm run typecheck; npm run lint; npm test; npm run build
 
 **Recorded on the build host during MVP validation** (see [Verified vs. not verified](#verified-vs-not-verified) and [`docs/EVALS.md`](docs/EVALS.md)):
 
-- Backend: **101 passed**, `ruff check .` clean
-- Frontend: **127 passed** across 11 files (including VAD, live capture, queue, repetition guard, and mobile App flow tests), `typecheck`/`lint`/`build` clean
+- Backend: **157 passed**, `ruff check .` clean
+- Frontend: **147 passed** across 12 files (including VAD, live capture, queue, speech recognition model selector/status, repetition guard, and mobile App flow tests), `typecheck`/`lint`/`build` clean
 
 Re-run the commands above on your machine before citing counts for your environment; live-mode and device behaviours still rely on mocked audio until the pending real-microphone/Android checks are done.
 

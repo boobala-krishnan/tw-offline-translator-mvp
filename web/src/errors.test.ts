@@ -23,6 +23,28 @@ describe('describeApiError', () => {
     );
     expect(result.message).toBe('The translation model is not installed.');
     expect(result.hint).toMatch(/setup_models/);
+    expect(result.hint).toMatch(/--with-tinyasr/);
+  });
+
+  it('maps ASR model selection and runtime errors to actionable hints', () => {
+    const unknown = describeApiError(
+      new ApiError('unknown_asr_model', 'Unknown speech recognition model.', { status: 422 }),
+      'http://127.0.0.1:8000',
+    );
+    expect(unknown.message).toBe('Unknown speech recognition model.');
+    expect(unknown.hint).toMatch(/Settings/);
+
+    const runtime = describeApiError(
+      new ApiError('runtime_unavailable', 'Whisper dependencies are missing.', { status: 503 }),
+      'http://127.0.0.1:8000',
+    );
+    expect(runtime.hint).toMatch(/TinyASR native bridge/);
+
+    const notFound = describeApiError(
+      new ApiError('not_found', 'Not Found', { status: 404 }),
+      'http://127.0.0.1:8000',
+    );
+    expect(notFound.hint).toMatch(/\/models\/asr/);
   });
 
   it('maps live-specific backend errors to actionable hints', () => {

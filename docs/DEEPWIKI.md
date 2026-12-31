@@ -85,7 +85,7 @@ taiwan-offline-translator-mvp/
     ├── index.html, .env.example
     ├── public/ (manifest.webmanifest, sw.js, icons/*.png generated from branding icon)
     └── src/
-        ├── main.tsx, App.tsx, config.ts, connection.ts, conversation.ts, errors.ts, mode.ts, styles.css
+        ├── main.tsx, App.tsx, asr.ts, config.ts, connection.ts, conversation.ts, errors.ts, mode.ts, styles.css
         ├── api/ (types.ts, client.ts + tests)
         ├── audio/ (wav.ts, recorder.ts, audio-worklet.js, vad.ts, live.ts + tests)
         ├── live/ (types.ts, segment-queue.ts + tests)
@@ -422,19 +422,38 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
   ignores stale responses via a request id. Connection state: `checking`, `online` (with `HealthResponse`)
   or `offline` (message). Header status pill reflects mode/connection: `Demo mode`, `Local · checking`,
   `Local · backend offline`, `Local models`, or `Local · not ready`.
+- **Speech recognition model catalog and selection:** on mount and alongside every health refresh, the
+  app calls `GET /models/asr` (metadata/cache/runtime only; no downloads or loads) and keeps the result
+  in session state (`loading` / `ready` / `unsupported` / `error`). The selected engine defaults to
+  `whisper-small` and is never persisted. Local recording/live readiness requires the backend connection,
+  the translation model ready, and the selected ASR engine ready (from the catalog, or the default
+  Whisper health fallback before the catalog loads and on older backends). Switching engines validates
+  against a fresh `GET /models/asr` first: an unknown engine or failed validation leaves the previous
+  selection unchanged and shows an error; a known ready engine becomes selected and enters a `Loading`
+  warm-up state until the next `/audio` response reports that engine; a known not-ready engine can be
+  selected but keeps recording disabled. Recording sends `asr_model` only when a non-default engine is
+  selected. Failed `/audio` requests with `unknown_asr_model` also refresh readiness. Not-ready
+  engines show setup guidance and an explicit `Use installed Whisper` action; there is no automatic
+  fallback. A 404 from `/models/asr` marks the backend as older and shows a disabled default-Whisper row
+  while default Whisper keeps working. Errors for unavailable models, unavailable runtimes, old
+  backends, and invalid selections are surfaced in the sheet/banner (`src/asr.ts` holds status helpers
+  and labels: `Ready`, `Not installed`, `Loading`, `Unavailable`, `Error`).
 - **Recording state machine:** `idle → requesting → recording → processing → idle`. `handleStart` only
-  runs in Local mode when health is online and `models_ready`; missing mic/secure-context errors are
-  mapped to specific `RecorderError` codes and shown with hints. Start-attempt and capture-generation
-  counters ensure stale permission results or in-flight requests after stop/mode change/unmount are
-  discarded and their recordings cancelled. Unmount cleanup cancels an active capture.
+  runs in Local mode when the connection is online, translation is ready, and the selected ASR engine is
+  ready; missing mic/secure-context errors are mapped to specific `RecorderError` codes and shown with
+  hints. Start-attempt and capture-generation counters ensure stale permission results or in-flight
+  requests after stop/mode change/unmount are discarded and their recordings cancelled. Unmount cleanup
+  cancels an active capture.
 - **Timing/auto-stop:** while `recording`, a 100 ms interval updates elapsed time; reaching 12 s triggers a
   single auto-stop via a guard ref. The recorder panel shows a `role="timer"` readout and progress bar.
 - **Stop/upload:** `stopRecording` sets `processing`, stops the recorder to obtain the WAV `Blob`, uploads
-  via `analyzeAudio` (multipart field `file`; 180 s timeout), and on success appends a Local `EntryCard`
-  (newest first) with transcript, translation, model names, audio duration, total inference ms, and
-  OpenCC conversion state. API errors map to `UiError` with hints; readiness/connectivity errors
-  (`backend_unreachable`, `model_not_installed`, `runtime_unavailable`, `not_found`) also trigger a health
-  refresh. `processing`/`requesting` cannot be started again.
+  via `analyzeAudio` (multipart field `file`, optional `asr_model` when a non-default engine is selected;
+  180 s timeout), and on success appends a Local `EntryCard` (newest first) with transcript,
+  translation, model names, optional engine name/runtime, audio duration, total inference ms, and
+  OpenCC conversion state. `EntryCard` Details shows `ASR: <engine name or asr_model>` plus the runtime
+  when returned. API errors map to `UiError` with hints; readiness/connectivity errors
+  (`backend_unreachable`, `model_not_installed`, `runtime_unavailable`, `unknown_asr_model`, `not_found`)
+  also trigger a health/catalog refresh. `processing`/`requesting` cannot be started again.
 - **Errors:** shown in `RecorderPanel` with an alert role; for `backend_unreachable`, `model_not_installed`,
   `runtime_unavailable`, and `timeout` an "Open Demo mode" shortcut is offered.
 - **Conversation:** in-memory `ConversationEntry[]` only; never persisted. `ConversationList` shows empty
@@ -445,14 +464,17 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
 - **Demo mode:** local phrasebook (8 phrases, same content as backend `services/demo.py`). `Add demo
   phrase` cycles through phrases and appends cards labelled "not produced by a model". It makes zero
   network requests, does not open the microphone, and works with the backend down and network offline.
+  Demo cards never show Details/ASR engine metadata or claim TinyASR produced them, even if TinyASR is
+  selected for Local mode.
 - **Accessibility/layout:** mobile-first single-column CSS that widens on desktop, ≥44 px touch targets,
   semantic headings/sections, `role="status"`/`aria-live` announcements, `role="alert"` errors, visible
   focus styles, `lang="zh-Hant-TW"` on Chinese text blocks, no remote fonts or assets.
 - **Live (beta) orchestration (`App.tsx`, `src/live/`):** shown only when the build flag is enabled;
   Single clip stays selected on load. Local mode carries a `Single clip` / `Live (beta)` sub-mode switch.
   - `startLiveCapture` creates a session ID, runs browser VAD, and hands `LiveSegment`s to `SegmentQueue`
-    with sequential `POST /audio` (`client_segment_id`, `sequence`, 30 s timeout for sequence 0, 12 s
-    afterwards). Cards are added on `200`, deduped by `client_segment_id`; the label is
+    with sequential `POST /audio` (`client_segment_id`, `sequence`, optional `asrModel` for a non-default
+    selected engine, 30 s timeout for sequence 0, 12 s afterwards). Cards are added on `200`, deduped by
+    `client_segment_id`; the label is
     `Local model · live segment N` with `N` the 1-based accepted count (skipped `no_speech` leaves no
     gap; internal `sequence` remains 0-based). Entries live in the same in-memory conversation list.
   - Queue policy: pending depth 4, warning badge at ≥2; on overflow the new/queued blobs are released,
@@ -496,7 +518,9 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
   `audio_worklet_unavailable`.
 - `client.ts` timeouts: health 20 s, translate 60 s, audio 180 s by default; live requests override this
   with 30 s (sequence 0) / 12 s (warm) and pass `clientSegmentId`/`sequence` as paired multipart fields
-  when present. `analyzeAudio` also accepts an abort `signal`.
+  when present. `analyzeAudio` also accepts an abort `signal` and an optional trimmed `asrModel` (sent as
+  the `asr_model` multipart field only when non-blank). `getAsrModels()` calls `GET /models/asr` and
+  returns the typed `AsrModelsResponse` engine catalog.
 
 ### 4.4 PWA and offline shell
 
@@ -550,16 +574,22 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
   404/405 errors, live paired-field validation/echo and nullable defaults, distinct `no_speech` vs
   validation `422` codes, ASR lock timeout → `503 backend_busy`, disconnect → `499 client_disconnected`,
   and that logs/responses do not leak content. See `docs/EVALS.md`.
-- **Frontend (`web/src/**/*.test.*`, 9 files / 128 tests):** Vitest + jsdom + Testing Library covering WAV
+- **Frontend (`web/src/**/*.test.*`, 12 files / 147 tests):** Vitest + jsdom + Testing Library covering WAV
   encode/resample and recorder guards; VAD boundaries, pre-roll, soft/hard caps and stop flush/discard;
   live capture startup ordering, worklet frames, 48 kHz→16 kHz resampling, mic end, cancel and cleanup
-  with mocked Web Audio; segment queue ordering, retry rules, skips, overflow, limits, abort and drain;
-  API client error/timeout/abort/live-field handling; error descriptors; phrasebook sync with
-  `backend/linguatw/services/demo.py` (reads the Python file through `process.cwd()`); `App` Single
-  clip/Demo flows (recording, auto-stop, error banner/Open Demo, copy, clear, mode switch, unmount,
-  offline Demo, health refresh) and Live flows (flag off by default, ordered numbering across skips,
-  cold-start notice, Stop/Cancel, overflow, backend loss, 60/10-minute limits, visibility banner, mic end,
-  mode/sub-mode switch, unmount, retries, validation errors).
+  with mocked Web Audio; segment queue ordering, retry rules, skips, overflow, limits, abort, drain and
+  `asrModel` pass-through; API client error/timeout/abort/live-field handling, `/models/asr` catalog and
+  `asr_model` multipart handling; ASR status helpers (`asr.test.ts`); error descriptors including
+  `unknown_asr_model`; phrasebook sync with `backend/linguatw/services/demo.py` (reads the Python file
+  through `process.cwd()`); `App` Single clip/Demo flows (recording, auto-stop, error banner/Open Demo,
+  copy, clear, mode switch, unmount, offline Demo, health refresh), speech model selector flows (catalog
+  loading/error/retry, engine metadata and statuses, validated switching and warm-up, `asr_model`
+  single-clip/live requests, EntryCard engine metadata, not-ready/Unavailable/runtime errors, explicit
+  `Use installed Whisper` with no auto fallback, invalid/failed validation preserving selection, old
+  backend without `/models/asr`, unknown ASR error refresh, canned Demo never claiming TinyASR) and Live
+  flows (flag off by default, ordered numbering across skips, cold-start notice, Stop/Cancel, overflow,
+  backend loss, 60/10-minute limits, visibility banner, mic end, mode/sub-mode switch, unmount, retries,
+  validation errors, selected TinyASR engine propagation).
 - **Real-model smoke (manual/scripted, outside automated tests):** see `docs/EVALS.md` for the executed
   commands, 20-clip CER smoke run, dead-proxy offline serving test, HTTP curl checks, headless-Chrome
   browser/Demo/offline-shell tests and network capture. These require the downloaded weights and are not

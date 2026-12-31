@@ -1,4 +1,13 @@
 import { useEffect } from 'react';
+import {
+  DEFAULT_ASR_ENGINE_ID,
+  engineStatusLabel,
+  engineStatusTone,
+  fallbackWhisperInfo,
+  isEngineReady,
+  type AsrCatalogState,
+  type AsrStatusLabel,
+} from '../asr';
 import type { ConnectionState } from '../connection';
 import type { AppMode, BackendHealth, CardOrder, PhoneTheme } from '../mode';
 import { ShieldIcon } from './icons';
@@ -13,12 +22,314 @@ export interface SettingsSheetProps {
   theme: PhoneTheme;
   showTimings: boolean;
   appVersion?: string;
+  asrCatalog: AsrCatalogState;
+  selectedAsrEngine: string;
+  validatingAsrEngineId?: string | null;
+  warmingAsrEngineId?: string | null;
+  asrSelectionError?: string | null;
+  whisperReady: boolean;
+  modelsReady?: boolean;
   onClose: () => void;
   onChangeMode: (next: AppMode) => void;
   onRecheckBackend: () => void;
+  onRetryAsrModels: () => void;
+  onSelectAsrEngine: (engineId: string) => void;
+  onUseInstalledWhisper: () => void;
   onToggleOrder: () => void;
   onToggleTheme: () => void;
   onToggleShowTimings: (next: boolean) => void;
+}
+
+function statusClassName(label: AsrStatusLabel): string {
+  return `asr-status asr-status--${engineStatusTone(label)}`;
+}
+
+interface AsrModelSectionProps {
+  connection?: ConnectionState;
+  asrCatalog: AsrCatalogState;
+  selectedAsrEngine: string;
+  validatingAsrEngineId?: string | null;
+  warmingAsrEngineId?: string | null;
+  asrSelectionError?: string | null;
+  whisperReady: boolean;
+  onSelectAsrEngine: (engineId: string) => void;
+  onUseInstalledWhisper: () => void;
+  onRetryAsrModels: () => void;
+}
+
+function UseWhisperAction({
+  selectedAsrEngine,
+  whisperReady,
+}: {
+  selectedAsrEngine: string;
+  whisperReady: boolean;
+}) {
+  if (selectedAsrEngine === DEFAULT_ASR_ENGINE_ID) {
+    return null;
+  }
+  if (whisperReady) {
+    return null;
+  }
+  return (
+    <p className="sheet__note">
+      Whisper is not ready either. Run <code>python -m linguatw.setup_models</code> on
+      the backend host.
+    </p>
+  );
+}
+
+function AsrModelSection({
+  connection,
+  asrCatalog,
+  selectedAsrEngine,
+  validatingAsrEngineId = null,
+  warmingAsrEngineId = null,
+  asrSelectionError = null,
+  whisperReady,
+  onSelectAsrEngine,
+  onUseInstalledWhisper,
+  onRetryAsrModels,
+}: AsrModelSectionProps) {
+  const defaultAsr = connection?.status === 'online' ? connection.health.models.asr : null;
+  const fallback = fallbackWhisperInfo(defaultAsr);
+  const useWhisperButton =
+    selectedAsrEngine !== DEFAULT_ASR_ENGINE_ID && whisperReady ? (
+      <button type="button" onClick={onUseInstalledWhisper} className="sheet__action-btn">
+        Use installed Whisper
+      </button>
+    ) : null;
+
+  if (asrCatalog.status === 'loading') {
+    return (
+      <div className="sheet__model-panel" role="status">
+        <div className="asr-option__head">
+          <span className="asr-option__name">Checking local speech models…</span>
+          <span className={statusClassName('Loading')}>Loading</span>
+        </div>
+        <p className="sheet__note">
+          Reading local model status from the backend. No download is started.
+        </p>
+        {asrSelectionError ? (
+          <p className="sheet__note" role="alert">
+            {asrSelectionError}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (asrCatalog.status === 'ready') {
+    const engines = asrCatalog.models.engines;
+    const selectedEngine = engines.find((engine) => engine.id === selectedAsrEngine) ?? null;
+    const selectedReady = isEngineReady(selectedEngine);
+    const selectedLabel: AsrStatusLabel = selectedEngine
+      ? engineStatusLabel(selectedEngine, {
+          validating: validatingAsrEngineId === selectedEngine.id,
+          warming: isEngineReady(selectedEngine) && warmingAsrEngineId === selectedEngine.id,
+        })
+      : 'Error';
+
+    return (
+      <>
+        <div
+          className="asr-list"
+          role="radiogroup"
+          aria-labelledby="asr-model-heading"
+        >
+          {engines.map((engine) => {
+            const selected = engine.id === selectedAsrEngine;
+            const validating = validatingAsrEngineId === engine.id;
+            const warming =
+              selected && isEngineReady(engine) && warmingAsrEngineId === engine.id;
+            const status = engineStatusLabel(engine, { validating, warming });
+            const ready = isEngineReady(engine);
+            const detailsId = `asr-details-${engine.id}`;
+            return (
+              <label
+                key={engine.id}
+                className={`asr-option${selected ? ' asr-option--selected' : ''}`}
+              >
+                <input
+                  type="radio"
+                  name="asr-model"
+                  value={engine.id}
+                  checked={selected}
+                  onChange={() => onSelectAsrEngine(engine.id)}
+                  className="asr-option__radio"
+                  aria-label={engine.name}
+                  aria-describedby={detailsId}
+                />
+                <span className="asr-option__body" id={detailsId}>
+                  <span className="asr-option__head">
+                    <span className="asr-option__name">{engine.name}</span>
+                    <span className={statusClassName(status)}>{status}</span>
+                  </span>
+                  <span className="asr-option__meta">{engine.language}</span>
+                  <span className="asr-option__meta">
+                    {engine.script} · {engine.download_label}
+                  </span>
+                  {warming ? (
+                    <span className="asr-option__hint">
+                      Warm-up: loads on the next translation; the first request may be
+                      slower.
+                    </span>
+                  ) : null}
+                  {!ready ? (
+                    <span className="asr-option__hint">
+                      Setup: <code>{engine.setup}</code>
+                    </span>
+                  ) : null}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+
+        {asrSelectionError ? (
+          <div className="sheet__warning sheet__warning--error" role="alert">
+            {asrSelectionError}
+          </div>
+        ) : null}
+
+        {!selectedReady ? (
+          <div className="sheet__warning sheet__warning--error" role="status">
+            <div className="sheet__warning-head">
+              <span>Selected model is not ready</span>
+              <span className={statusClassName(selectedLabel)}>{selectedLabel}</span>
+            </div>
+            <p className="sheet__note">
+              {!selectedEngine
+                ? `The selected speech model (${selectedAsrEngine}) is not recognized by this backend. Recording stays disabled; no automatic fallback is used.`
+                : selectedEngine.state === 'not_installed'
+                  ? `${selectedEngine.name} is not installed on the backend host. Recording stays disabled; no automatic fallback to Whisper is used.`
+                  : selectedEngine.state === 'runtime_unavailable'
+                    ? `${selectedEngine.name} cannot run because its local runtime is unavailable on the backend host. Recording stays disabled; no automatic fallback to Whisper is used.`
+                    : `${selectedEngine.name} is not ready. Recording stays disabled until a ready model is selected.`}
+            </p>
+            {selectedEngine && !selectedReady ? (
+              <code className="asr-setup-command">{selectedEngine.setup}</code>
+            ) : null}
+            {useWhisperButton ?? (
+              <UseWhisperAction
+                selectedAsrEngine={selectedAsrEngine}
+                whisperReady={whisperReady}
+              />
+            )}
+          </div>
+        ) : null}
+      </>
+    );
+  }
+
+  if (asrCatalog.status === 'unsupported') {
+    return (
+      <div className="sheet__card" role="status">
+        <div className="sheet__card-head">
+          <span>Model selection unavailable</span>
+          <span className={statusClassName('Error')}>Error</span>
+        </div>
+        <p className="sheet__note">
+          This backend does not expose <code>/models/asr</code> (older backend). The
+          default Whisper model is used; update the backend to choose TinyASR.
+        </p>
+        <div className="asr-option asr-option--static asr-option--selected">
+          <input
+            type="radio"
+            name="asr-model"
+            checked
+            readOnly
+            disabled
+            className="asr-option__radio"
+            aria-label={`${fallback.name} (backend default)`}
+          />
+          <span className="asr-option__body">
+            <span className="asr-option__head">
+              <span className="asr-option__name">{fallback.name}</span>
+              <span className={statusClassName(fallback.status)}>{fallback.status}</span>
+            </span>
+            <span className="asr-option__meta">{fallback.language}</span>
+            <span className="asr-option__meta">
+              {fallback.script} · {fallback.downloadLabel}
+            </span>
+          </span>
+        </div>
+        {selectedAsrEngine !== DEFAULT_ASR_ENGINE_ID ? (
+          <div className="sheet__warning sheet__warning--error" role="alert">
+            <p className="sheet__note">
+              The selected speech model ({selectedAsrEngine}) cannot be verified on this
+              older backend. Recording stays disabled; choose the installed default
+              explicitly.
+            </p>
+            {useWhisperButton ?? (
+              <UseWhisperAction
+                selectedAsrEngine={selectedAsrEngine}
+                whisperReady={whisperReady}
+              />
+            )}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="sheet__card" role="alert">
+      <div className="sheet__card-head">
+        <span>Speech model list unavailable</span>
+        <span className={statusClassName('Error')}>Error</span>
+      </div>
+      <p className="sheet__note">
+        {asrCatalog.error.message}
+        {asrCatalog.error.hint ? ` ${asrCatalog.error.hint}` : ''}
+      </p>
+      <button
+        type="button"
+        onClick={onRetryAsrModels}
+        className="sheet__action-btn"
+      >
+        Retry model list
+      </button>
+      <div className="asr-option asr-option--static">
+        <input
+          type="radio"
+          name="asr-model"
+          checked={selectedAsrEngine === DEFAULT_ASR_ENGINE_ID}
+          readOnly
+          disabled
+          className="asr-option__radio"
+          aria-label={`${fallback.name} (default Whisper)`}
+        />
+        <span className="asr-option__body">
+          <span className="asr-option__head">
+            <span className="asr-option__name">{fallback.name}</span>
+            <span className={statusClassName(fallback.status)}>{fallback.status}</span>
+          </span>
+          <span className="asr-option__meta">{fallback.language}</span>
+          <span className="asr-option__meta">
+            {fallback.script} · {fallback.downloadLabel}
+          </span>
+        </span>
+      </div>
+      {selectedAsrEngine !== DEFAULT_ASR_ENGINE_ID ? (
+        <div className="sheet__warning sheet__warning--error" role="status">
+          <div className="sheet__warning-head">
+            <span>Selected model is not verified</span>
+            <span className={statusClassName('Error')}>Error</span>
+          </div>
+          <p className="sheet__note">
+            The speech model list could not be loaded, so {selectedAsrEngine} cannot be
+            verified. Recording stays disabled; no automatic fallback is used.
+          </p>
+          {useWhisperButton ?? (
+            <UseWhisperAction
+              selectedAsrEngine={selectedAsrEngine}
+              whisperReady={whisperReady}
+            />
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function SettingsSheet({
@@ -31,9 +342,19 @@ export function SettingsSheet({
   theme,
   showTimings,
   appVersion = '0.1.0',
+  asrCatalog,
+  selectedAsrEngine,
+  validatingAsrEngineId = null,
+  warmingAsrEngineId = null,
+  asrSelectionError = null,
+  whisperReady,
+  modelsReady,
   onClose,
   onChangeMode,
   onRecheckBackend,
+  onRetryAsrModels,
+  onSelectAsrEngine,
+  onUseInstalledWhisper,
   onToggleOrder,
   onToggleTheme,
   onToggleShowTimings,
@@ -51,8 +372,10 @@ export function SettingsSheet({
 
   if (!open) return null;
 
+  const effectiveModelsReady =
+    modelsReady ?? (connection?.status === 'online' ? connection.health.models_ready : false);
   const modelsNotReady =
-    connection?.status === 'online' && !connection.health.models_ready;
+    connection?.status === 'online' && !effectiveModelsReady;
 
   const badgeClass =
     health === 'ready' && !modelsNotReady
@@ -211,6 +534,28 @@ export function SettingsSheet({
           >
             Re-check connection
           </button>
+        </section>
+
+        {/* Speech recognition model */}
+        <section className="sheet__section" aria-labelledby="asr-model-heading">
+          <h3 id="asr-model-heading" className="sheet__section-title">
+            Speech recognition model
+          </h3>
+          <p className="sheet__note">
+            Local mode only. Translation model selection stays separate.
+          </p>
+          <AsrModelSection
+            connection={connection}
+            asrCatalog={asrCatalog}
+            selectedAsrEngine={selectedAsrEngine}
+            validatingAsrEngineId={validatingAsrEngineId}
+            warmingAsrEngineId={warmingAsrEngineId}
+            asrSelectionError={asrSelectionError}
+            whisperReady={whisperReady}
+            onSelectAsrEngine={onSelectAsrEngine}
+            onUseInstalledWhisper={onUseInstalledWhisper}
+            onRetryAsrModels={onRetryAsrModels}
+          />
         </section>
 
         {/* Preferences */}

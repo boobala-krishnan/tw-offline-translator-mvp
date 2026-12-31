@@ -3,7 +3,13 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { ApiError, type AnalyzeAudioOptions, type LinguaTwApi } from './api/client';
-import type { AudioResponse, HealthResponse, ModelStatus } from './api/types';
+import type {
+  AsrEngineInfo,
+  AsrModelsResponse,
+  AudioResponse,
+  HealthResponse,
+  ModelStatus,
+} from './api/types';
 import type {
   LiveCapture,
   LiveCaptureOptions,
@@ -77,8 +83,60 @@ type AnalyzeImpl = (
   options?: AnalyzeAudioOptions,
 ) => Promise<AudioResponse>;
 
-function makeApi(overrides: { analyzeAudio?: AnalyzeImpl; getHealth?: () => Promise<HealthResponse> } = {}) {
+function makeEngine(overrides: Partial<AsrEngineInfo> = {}): AsrEngineInfo {
+  return {
+    id: 'whisper-small',
+    name: 'Whisper Small',
+    family: 'Whisper',
+    runtime: 'PyTorch + Transformers',
+    language: 'zh (Mandarin), converted to zh-TW with OpenCC s2twp',
+    script: 'Traditional Chinese (Taiwan) after normalization',
+    offline: true,
+    download_bytes: 966995080,
+    download_label: '~967 MB model weights',
+    ram_note: 'Not measured locally',
+    source: 'openai/whisper-small@rev',
+    license: 'Apache-2.0',
+    attribution: 'OpenAI Whisper',
+    installed: true,
+    dependencies_available: true,
+    loaded: false,
+    ready: true,
+    state: 'ready',
+    setup: 'python -m linguatw.setup_models',
+    ...overrides,
+  };
+}
+
+const TINY_ENGINE: AsrEngineInfo = makeEngine({
+  id: 'tinyasr-zh-traditional',
+  name: 'TinyASR Chinese (Traditional)',
+  family: 'TinyASR (Zipformer INT4)',
+  runtime: 'TinyASR native library (pinned C API)',
+  language: 'zh-Hant (Mandarin; Taiwan accents not yet evaluated)',
+  script: 'Traditional Chinese',
+  download_bytes: 39185289,
+  download_label: '~37.4 MiB compressed (zh pack 35.5 MiB + Silero VAD 1.85 MiB)',
+  ram_note: '~120 MiB upstream estimate; not measured locally',
+  source: 'TelegramMessenger/TinyASR@rev models/zh.tzf.gz + models/silero_vad.onnx.gz',
+  license: 'Apache-2.0 (engine/model), MIT (Silero VAD); YODAS v3 CC BY 3.0 attribution',
+  attribution: 'TinyASR (dkaraush/tinyasr), TelegramMessenger/TinyASR, Silero VAD, YODAS v3',
+  setup: 'python -m linguatw.setup_models --with-tinyasr',
+});
+
+function makeAsrModels(): AsrModelsResponse {
+  return { default: 'whisper-small', engines: [makeEngine(), TINY_ENGINE] };
+}
+
+function makeApi(
+  overrides: {
+    analyzeAudio?: AnalyzeImpl;
+    getHealth?: () => Promise<HealthResponse>;
+    getAsrModels?: () => Promise<AsrModelsResponse>;
+  } = {},
+) {
   const getHealth = vi.fn(overrides.getHealth ?? (async () => makeHealth()));
+  const getAsrModels = vi.fn(overrides.getAsrModels ?? (async () => makeAsrModels()));
   const analyzeAudio = vi.fn(
     overrides.analyzeAudio ?? (async (_audio, _filename, options) => liveResponse(options)),
   );
@@ -88,8 +146,15 @@ function makeApi(overrides: { analyzeAudio?: AnalyzeImpl; getHealth?: () => Prom
   const demo = vi.fn(async () => {
     throw new Error('not used in live tests');
   });
-  const api: LinguaTwApi = { baseUrl: BASE_URL, getHealth, analyzeAudio, translate, demo };
-  return { api, getHealth, analyzeAudio, translate, demo };
+  const api: LinguaTwApi = {
+    baseUrl: BASE_URL,
+    getHealth,
+    getAsrModels,
+    analyzeAudio,
+    translate,
+    demo,
+  };
+  return { api, getHealth, getAsrModels, analyzeAudio, translate, demo };
 }
 
 interface Gate<T> {
@@ -508,6 +573,75 @@ describe('App — live session flow (mobile UI)', () => {
     await act(async () => {
       ticker.handler?.();
     });
+    await waitFor(() => expect(harness.stop).toHaveBeenCalledTimes(1));
+  });
+
+  it('uses the selected TinyASR engine for live segments and shows engine metadata on the card', async () => {
+    const tinyResult = (options?: AnalyzeAudioOptions): AudioResponse =>
+      liveResponse(options, {
+        asr_model: 'tinyasr-zh-traditional',
+        asr_engine: 'tinyasr-zh-traditional',
+        asr_engine_name: 'TinyASR Chinese (Traditional)',
+        asr_runtime: 'TinyASR native library (pinned C API)',
+      });
+    const { api, analyzeAudio, getAsrModels } = makeApi({
+      getAsrModels: async () => makeAsrModels(),
+      analyzeAudio: async (_audio, _filename, options) => tinyResult(options),
+    });
+    const harness = makeLiveHarness();
+    const user = userEvent.setup();
+    render(
+      <App
+        api={api}
+        apiBaseUrl={BASE_URL}
+        liveModeEnabled
+        startLiveCapture={harness.startLiveCapture}
+      />,
+    );
+
+    await screen.findByText('Local · Ready');
+    await user.click(screen.getByRole('button', { name: 'Settings and privacy' }));
+    const dialog = screen.getByRole('dialog', { name: 'Settings and privacy' });
+    await user.click(
+      within(dialog).getByRole('radio', { name: 'TinyASR Chinese (Traditional)' }),
+    );
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole('radio', { name: 'TinyASR Chinese (Traditional)' }),
+      ).toBeChecked(),
+    );
+    expect(getAsrModels).toHaveBeenCalledTimes(2);
+    await user.click(within(dialog).getByRole('button', { name: 'Close settings' }));
+
+    await user.click(screen.getByRole('button', { name: /Live beta/ }));
+    await user.click(screen.getByRole('button', { name: /Start listening/ }));
+    await screen.findByRole('button', { name: /Stop listening/ });
+
+    await act(async () => {
+      harness.emit(0);
+    });
+    const card = (await screen.findByText('第 1 句中文')).closest('article')!;
+    expect(analyzeAudio).toHaveBeenCalledTimes(1);
+    expect(analyzeAudio.mock.calls[0]![2]).toMatchObject({
+      asrModel: 'tinyasr-zh-traditional',
+      sequence: 0,
+      clientSegmentId: expect.stringMatching(/^live-/),
+    });
+    await user.click(within(card).getByRole('button', { name: 'Details' }));
+    expect(within(card).getByText('ASR: TinyASR Chinese (Traditional)')).toBeInTheDocument();
+    expect(within(card).getByText('TinyASR native library (pinned C API)')).toBeInTheDocument();
+    expect(within(card).queryByText(/openai\/whisper-small/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Settings and privacy' }));
+    const reopened = screen.getByRole('dialog', { name: 'Settings and privacy' });
+    const option = within(reopened)
+      .getByRole('radio', { name: 'TinyASR Chinese (Traditional)' })
+      .closest('label')!;
+    await waitFor(() => expect(within(option).getByText('Ready')).toBeInTheDocument());
+    expect(within(option).queryByText('Loading')).not.toBeInTheDocument();
+    await user.click(within(reopened).getByRole('button', { name: 'Close settings' }));
+
+    await user.click(screen.getByRole('button', { name: /Stop listening/ }));
     await waitFor(() => expect(harness.stop).toHaveBeenCalledTimes(1));
   });
 });

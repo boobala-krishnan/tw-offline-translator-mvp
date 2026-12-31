@@ -13,6 +13,9 @@ export interface LiveEntryMeta {
 
 export interface EntryMeta {
   asrModel: string;
+  asrEngine?: string;
+  asrEngineName?: string;
+  asrRuntime?: string;
   translationModel: string;
   audioDurationMs: number;
   totalMs: number;

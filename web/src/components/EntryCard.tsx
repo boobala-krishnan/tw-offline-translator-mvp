@@ -148,6 +148,10 @@ export function EntryCard({
           {entry.meta.live !== undefined ? (
             <span>seq {entry.meta.live.sequence}</span>
           ) : null}
+          <span title={entry.meta.asrModel}>
+            {`ASR: ${entry.meta.asrEngineName ?? entry.meta.asrModel}`}
+          </span>
+          {entry.meta.asrRuntime ? <span>{entry.meta.asrRuntime}</span> : null}
           <span>{entry.meta.audioDurationMs} ms audio</span>
           <span>{entry.meta.totalMs} ms infer</span>
           <span>
