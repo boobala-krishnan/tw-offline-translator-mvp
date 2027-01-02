@@ -199,7 +199,7 @@ describe('App — mobile shell and local backend readiness', () => {
     expect(within(dialog).getByText('Models ready')).toBeInTheDocument();
     expect(within(dialog).getByText('No cloud inference or translation fallback')).toBeInTheDocument();
     expect(within(dialog).getByText('No telemetry, analytics, ads, or remote fonts')).toBeInTheDocument();
-    expect(within(dialog).getByText(/adb reverse/)).toBeInTheDocument();
+    expect(within(dialog).getAllByText(/adb reverse/).length).toBeGreaterThanOrEqual(1);
 
     const details = within(dialog).getByText('Model details').closest('details');
     expect(details).not.toHaveAttribute('open');
@@ -565,6 +565,46 @@ describe('App — speech recognition model selector and status', () => {
     expect(setItem).not.toHaveBeenCalled();
   });
 
+  it('states inference runs on the backend host, not the phone, and selecting an uninstalled engine never installs or uploads', async () => {
+    const { api, getHealth, getAsrModels, analyzeAudio, translate, demo } = makeApi();
+    const user = userEvent.setup();
+    render(<App api={api} apiBaseUrl="http://192.168.1.20:8000/" />);
+
+    await screen.findByText('Local · Ready');
+    const dialog = await openSettings(user);
+    expect(within(dialog).getByText('http://192.168.1.20:8000')).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('Inference runs on the backend host at this address');
+    expect(dialog).toHaveTextContent('not on the phone unless the backend itself runs on the phone');
+    expect(dialog).toHaveTextContent('127.0.0.1 points to the phone itself');
+    expect(dialog).toHaveTextContent('adb reverse or a reachable LAN address');
+
+    await user.click(
+      within(dialog).getByRole('radio', { name: 'TinyASR Chinese (Traditional)' }),
+    );
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole('radio', { name: 'TinyASR Chinese (Traditional)' }),
+      ).toBeChecked(),
+    );
+
+    expect(within(dialog).getByText('Selected model is not ready')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/TinyASR Chinese \(Traditional\) is not installed on the backend host/),
+    ).toBeInTheDocument();
+    expect(
+      within(within(dialog).getByRole('status')).getByText(/--with-tinyasr/),
+    ).toBeInTheDocument();
+    // Selection only re-reads GET /models/asr; there is no install/download request.
+    expect(getHealth).toHaveBeenCalledTimes(1);
+    expect(getAsrModels).toHaveBeenCalledTimes(2);
+    expect(analyzeAudio).not.toHaveBeenCalled();
+    expect(translate).not.toHaveBeenCalled();
+    expect(demo).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Close settings' }));
+    expect(screen.getByRole('button', { name: /Record single clip/ })).toBeDisabled();
+  });
+
   it('shows a loading state while the local speech catalog is being read', async () => {
     let resolveCatalog!: (value: AsrModelsResponse) => void;
     const pending = new Promise<AsrModelsResponse>((resolve) => {
@@ -621,7 +661,8 @@ describe('App — speech recognition model selector and status', () => {
     const tinyOption = within(dialog)
       .getByRole('radio', { name: 'TinyASR Chinese (Traditional)' })
       .closest('label')!;
-    expect(within(tinyOption).getByText('Loading')).toBeInTheDocument();
+    expect(within(tinyOption).getByText('Ready')).toBeInTheDocument();
+    expect(within(tinyOption).queryByText('Loading')).not.toBeInTheDocument();
     expect(within(tinyOption).getByText(/Warm-up: loads on the next translation/)).toBeInTheDocument();
     expect(within(dialog).queryByText('Selected model is not ready')).not.toBeInTheDocument();
 

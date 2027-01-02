@@ -194,7 +194,7 @@ export function LivePanel({
         ) : isSingle && isSingleProcessing ? (
           <div className="dock__status-main">
             <span className="spinner" aria-hidden="true" />
-            <span className="dock__status-text">Transcribing &amp; translating locally…</span>
+            <span className="dock__status-text">Transcribing &amp; translating on the local backend…</span>
           </div>
         ) : isSingle && isSingleRequesting ? (
           <div className="dock__status-main">
@@ -288,7 +288,7 @@ export function LivePanel({
             ) : isSingleProcessing ? (
               <>
                 <span className="spinner spinner--light" aria-hidden="true" />
-                Working locally…
+                Working on local backend…
               </>
             ) : isSingleRequesting ? (
               <>
@@ -319,10 +319,10 @@ export function LivePanel({
         {isDemo
           ? 'Sample phrases only · not produced by a model · mic disabled'
           : isSingle
-            ? `One WAV clip per recording · max ${MAX_RECORDING_SECONDS}s · audio stays local`
+            ? `One WAV clip per recording · max ${MAX_RECORDING_SECONDS}s · sent only to your local backend`
             : isListening
               ? 'Automatic utterance segments · not word-by-word streaming'
-              : `Up to ${Math.round(limits.maxSessionSeconds / 60)} min · ${limits.maxAcceptedSegments} segments · audio stays local`}
+              : `Up to ${Math.round(limits.maxSessionSeconds / 60)} min · ${limits.maxAcceptedSegments} segments · sent only to your local backend`}
       </p>
     </footer>
   );

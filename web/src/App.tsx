@@ -139,7 +139,7 @@ function describeLiveQueueFailure(failure: QueueFailure, baseUrl: string): UiErr
     return {
       code: 'timeout',
       message: 'Backend timed out — try again shortly.',
-      hint: 'Live mode does not retry timeouts automatically because the previous request may still be finishing locally. Wait a few seconds, then tap Retry.',
+      hint: 'Live mode does not retry timeouts automatically because the previous request may still be finishing on the local backend. Wait a few seconds, then tap Retry.',
     };
   }
   if (reason === 'contract') {
@@ -250,7 +250,6 @@ export default function App({
       if (!isEngineReady(selectedEngineInfo)) {
         return engineStateLabel(selectedEngineInfo.state);
       }
-      if (asrWarmupEngineId === selectedEngineInfo.id) return 'Loading';
       return 'Ready';
     }
     if (asrCatalog.status === 'loading' && selectedAsrEngine === DEFAULT_ASR_ENGINE_ID) {
@@ -981,7 +980,7 @@ export default function App({
     activeRecording.current = null;
     setRecordingState('processing');
     setElapsedMs(Math.min(MAX_RECORDING_MS, Math.max(0, performance.now() - startedAt.current)));
-    setAnnouncement('Processing locally. This can take a while on CPU.');
+    setAnnouncement('Processing on the local backend. This can take a while on CPU.');
     const isCurrent = (): boolean => captureGeneration.current === generation;
     try {
       const audio = await active.stop();

@@ -125,7 +125,6 @@ function AsrModelSection({
     const selectedLabel: AsrStatusLabel = selectedEngine
       ? engineStatusLabel(selectedEngine, {
           validating: validatingAsrEngineId === selectedEngine.id,
-          warming: isEngineReady(selectedEngine) && warmingAsrEngineId === selectedEngine.id,
         })
       : 'Error';
 
@@ -141,7 +140,7 @@ function AsrModelSection({
             const validating = validatingAsrEngineId === engine.id;
             const warming =
               selected && isEngineReady(engine) && warmingAsrEngineId === engine.id;
-            const status = engineStatusLabel(engine, { validating, warming });
+            const status = engineStatusLabel(engine, { validating });
             const ready = isEngineReady(engine);
             const detailsId = `asr-details-${engine.id}`;
             return (
@@ -463,7 +462,7 @@ export function SettingsSheet({
               }`}
             >
               <span className="sheet__mode-title">Local backend</span>
-              <span className="sheet__mode-desc">Your FastAPI server</span>
+              <span className="sheet__mode-desc">On your backend host</span>
             </button>
 
             <button
@@ -520,6 +519,12 @@ export function SettingsSheet({
               </ul>
             </details>
           ) : null}
+
+          <p className="sheet__note">
+            Inference runs on the backend host at this address — not on the phone unless the
+            backend itself runs on the phone. On a phone, <code>127.0.0.1</code> points to the
+            phone itself; use <code>adb reverse</code> or a reachable LAN address.
+          </p>
 
           <p className="sheet__note">
             Mobile browsers require <code>https://</code> or{' '}

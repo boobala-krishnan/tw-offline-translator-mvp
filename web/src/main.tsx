@@ -16,7 +16,7 @@ createRoot(container).render(
 
 // PWA app-shell caching is production-only: the dev server stays uncached so
 // edits show up immediately. The service worker never intercepts cross-origin
-// requests (including the local backend API).
+// requests or backend API paths (including same-origin /health and /models/asr).
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {

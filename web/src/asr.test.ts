@@ -48,7 +48,9 @@ describe('ASR status helpers', () => {
     expect(
       engineStatusLabel(makeEngine({ state: 'runtime_unavailable', ready: false })),
     ).toBe('Unavailable');
-    expect(engineStatusLabel(makeEngine(), { warming: true })).toBe('Loading');
+    expect(
+      engineStatusLabel(makeEngine({ loaded: false }), { validating: false }),
+    ).toBe('Ready');
     expect(engineStatusLabel(makeEngine(), { validating: true })).toBe('Loading');
 
     expect(engineStatusTone('Ready')).toBe('ok');

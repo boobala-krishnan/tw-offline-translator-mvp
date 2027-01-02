@@ -7,7 +7,19 @@
  * successful load. It does NOT make the backend or model inference available
  * offline; those run as a separate local service.
  */
-const CACHE_NAME = 'linguatw-shell-v3';
+const CACHE_NAME = 'linguatw-shell-v4';
+// Backend API paths are never intercepted or cached, even when the web UI and
+// backend share an origin (same host or a reverse proxy). Requests to another
+// origin (the default local backend at 127.0.0.1:8000) are already ignored.
+const API_PATH_PREFIXES = [
+  '/api',
+  '/audio',
+  '/translate',
+  '/health',
+  '/models',
+  '/demo',
+  '/openapi.json',
+];
 const CORE_ASSETS = [
   '/manifest.webmanifest',
   '/icons/icon-192.png',
@@ -15,6 +27,12 @@ const CORE_ASSETS = [
   '/icons/maskable-512.png',
   '/icons/apple-touch-icon.png',
 ];
+
+function isBackendApiPath(pathname) {
+  return API_PATH_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
 
 async function precacheAppShell() {
   const cache = await caches.open(CACHE_NAME);
@@ -58,6 +76,9 @@ self.addEventListener('fetch', (event) => {
   }
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) {
+    return;
+  }
+  if (isBackendApiPath(url.pathname)) {
     return;
   }
 

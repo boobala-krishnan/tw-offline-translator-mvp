@@ -44,16 +44,13 @@ export function isEngineReady(engine: AsrEngineInfo | null | undefined): boolean
 
 export function engineStatusLabel(
   engine: AsrEngineInfo,
-  options: { validating?: boolean; warming?: boolean } = {},
+  options: { validating?: boolean } = {},
 ): AsrStatusLabel {
   if (options.validating) {
     return 'Loading';
   }
   if (engine.state !== 'ready') {
     return engineStateLabel(engine.state);
-  }
-  if (options.warming) {
-    return 'Loading';
   }
   return 'Ready';
 }
