@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import tempfile
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable
@@ -34,6 +35,13 @@ MANIFEST_NAME = "manifest.json"
 MAX_INSTALLED_ASSET_BYTES = 512 * 1024 * 1024
 DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 HTTP_TIMEOUT_SECONDS = 60
+MAX_REDIRECTS = 10
+
+# Initial URLs are pinned to huggingface.co. Hugging Face LFS downloads may
+# redirect to its CDN domains (*.hf.co / *.huggingface.co); every hop must stay
+# on HTTPS and one of these hosts.
+ALLOWED_DOWNLOAD_HOSTS = frozenset({"huggingface.co"})
+ALLOWED_DOWNLOAD_SUFFIXES = (".huggingface.co", ".hf.co")
 
 Echo = Callable[[str], None]
 UrlOpener = Callable[[str, float], Any]
@@ -137,15 +145,44 @@ def is_tinyasr_installed(cache_dir: Path, *, deep: bool = False) -> bool:
     return True
 
 
+def _validate_download_url(url: str) -> None:
+    """Allow only HTTPS downloads from Hugging Face or its CDN domains."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https":
+        raise ValueError("TinyASR assets must be downloaded over HTTPS")
+    host = (parsed.hostname or "").lower()
+    if host not in ALLOWED_DOWNLOAD_HOSTS and not host.endswith(ALLOWED_DOWNLOAD_SUFFIXES):
+        raise ValueError("TinyASR assets must come from huggingface.co or its CDN")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("TinyASR asset URL must not contain credentials")
+    if parsed.port not in (None, 443):
+        raise ValueError("TinyASR asset URL must use the default HTTPS port")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject redirects that leave the pinned HTTPS Hugging Face hosts."""
+
+    max_redirections = MAX_REDIRECTS
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_download_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
 def _urlopen(url: str, timeout: float) -> Any:
+    _validate_download_url(url)
     request = urllib.request.Request(url, headers={"User-Agent": "LinguaTW-model-setup"})
-    return urllib.request.urlopen(request, timeout=timeout)
+    return _SAFE_OPENER.open(request, timeout=timeout)
 
 
 def _download_verified(
     asset: TinyAsrAsset, destination: Path, echo: Echo, opener: UrlOpener
 ) -> None:
     url = tinyasr_asset_url(asset)
+    _validate_download_url(url)
     echo(f"[download] {asset.remote_name} ({asset.compressed_bytes} bytes compressed)")
     hasher = hashlib.sha256()
     written = 0
