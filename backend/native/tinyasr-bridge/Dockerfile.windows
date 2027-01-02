@@ -1,7 +1,5 @@
-FROM rust:1.101-bookworm AS build
-ENV RUSTUP_TOOLCHAIN=nightly-2026-12-29
-RUN rustup toolchain install nightly-2026-12-29 --profile minimal \
-    && rustup target add x86_64-pc-windows-gnu --toolchain nightly-2026-12-29 \
+FROM rust:1.100.1-bookworm AS build
+RUN rustup target add x86_64-pc-windows-gnu \
     && apt-get update \
     && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 \
     && rm -rf /var/lib/apt/lists/*
@@ -10,9 +8,14 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 ENV RUSTFLAGS="-C target-feature=+crt-static"
+# Rust 1.101 enabled native TLS for windows-gnu, which crashes cdylibs
+# loaded via ctypes on Windows; pin the last stable release before that change.
 RUN --mount=type=cache,target=/usr/local/cargo/git,id=linguatw-tinyasr-cargo-git \
     --mount=type=cache,target=/usr/local/cargo/registry,id=linguatw-tinyasr-cargo-registry \
-    cargo build --release --locked --target x86_64-pc-windows-gnu
+    --mount=type=cache,target=/src/target,id=linguatw-tinyasr-target-windows-gnu \
+    cargo build --release --locked --target x86_64-pc-windows-gnu \
+    && mkdir -p /export \
+    && cp /src/target/x86_64-pc-windows-gnu/release/tinyasr_bridge.dll /export/
 
 FROM scratch AS export
-COPY --from=build /src/target/x86_64-pc-windows-gnu/release/tinyasr_bridge.dll /
+COPY --from=build /export/tinyasr_bridge.dll /

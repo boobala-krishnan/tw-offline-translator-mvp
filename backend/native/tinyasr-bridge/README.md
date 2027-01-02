@@ -5,11 +5,20 @@ Thin C ABI `cdylib` around the pinned upstream TinyASR Rust core
 API version 10). Built **explicitly** from source; never built or downloaded by
 the serving backend.
 
-## Build (explicit, requires nightly Rust with a C linker and network access for the pinned git dependency)
+## Build (explicit, requires Rust with a C linker and network access for the pinned git dependency)
 
 The pinned upstream uses unstable x86 target features (AVX-512/AVX-VNNI
-intrinsics), so stable Rust does not compile it. The Dockerfile pins
-`nightly-2026-12-29`. From `backend/` with that nightly toolchain selected:
+intrinsics) on Linux, so the Linux build needs `nightly-2026-12-29`
+(`Dockerfile`). **Windows builds must use Rust 1.100.1** (`Dockerfile.windows`),
+not Rust 1.101+ / `nightly-2026-12-29`: Rust 1.101 enabled native TLS for
+`*-windows-gnu`, and the resulting MinGW DLL contains `IMAGE_REL_BASED_HIGHLOW`
+base relocations on thread-local displacements inside `.text`. Windows adds the
+ASLR image-base delta to those displacements at load time, so the first
+thread-local access crashes with an access violation (Rust 1.101 regression;
+verified locally with 89 corrupted `.text` relocations versus zero in the
+1.100.1 build). Use the Docker recipe below for a reproducible Windows DLL.
+
+For a Linux host build with that nightly selected:
 
 ```bash
 cd native/tinyasr-bridge
@@ -23,7 +32,14 @@ The library is written to `native/tinyasr-bridge/target/release/`:
 - macOS: `libtinyasr_bridge.dylib`
 
 The backend finds it there by default, or through `LINGUATW_TINYASR_LIBRARY`
-(a file or directory).
+(a file or directory). On Windows the backend inspects the PE relocation
+table before calling any export. If an existing DLL has the known Rust 1.101
+`windows-gnu` small-value TLS HIGHLOW relocations in `.text`, the loader
+validates the PE image base/values and undoes Windows' erroneous ASLR delta in
+memory (restoring page protection) before ABI checks; unsupported executable
+relocations are rejected with a structured error instead of risking a native
+crash. A DLL built with Rust 1.100.1 has zero such relocations and needs no
+repair.
 
 Docker (BuildKit) alternatives, writing the library into the same directory:
 
@@ -31,7 +47,7 @@ Docker (BuildKit) alternatives, writing the library into the same directory:
 # Linux x86_64 (rust:1.101-bookworm + nightly-2026-12-29)
 docker build --output type=local,dest=target/release .
 
-# Windows x86_64 cross-compile (MinGW, static CRT) -> tinyasr_bridge.dll
+# Windows x86_64 cross-compile (rust:1.100.1-bookworm + MinGW, static CRT) -> tinyasr_bridge.dll
 docker build -f Dockerfile.windows --output type=local,dest=target/release .
 ```
 

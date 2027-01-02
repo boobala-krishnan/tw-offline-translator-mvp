@@ -13,6 +13,7 @@ import io
 import json
 import os
 import shutil
+import struct
 from array import array
 from pathlib import Path
 
@@ -767,3 +768,98 @@ def test_setup_models_clears_serving_offline_locks_and_uses_cache(
         )
     # tmp_path is not a model cache and no TinyASR assets were written by default.
     assert not (tmp_path / "models" / "tinyasr").exists()
+def _tiny_pe_image(*, text_relocs=((10, 0x10),), data_relocs=((10, 0x20),)) -> bytes:
+    pe_offset = 0x40
+    optional_size = 0xF0
+    section_table = pe_offset + 24 + optional_size
+    raw_base = 0x200
+    sections = [
+        (b".text", 0x1000, raw_base, 0x100, 0x60000020),
+        (b".rdata", 0x2000, raw_base + 0x100, 0x100, 0x40000040),
+        (b".reloc", 0x3000, raw_base + 0x200, 0x100, 0x42000040),
+    ]
+    data = bytearray(raw_base + 0x300)
+    data[0:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3C, pe_offset)
+    data[pe_offset : pe_offset + 4] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", data, pe_offset + 4, 0x8664, len(sections), 0, 0, 0, optional_size, 0x2022)
+    optional = pe_offset + 24
+    struct.pack_into("<H", data, optional, 0x20B)
+    struct.pack_into("<Q", data, optional + 24, 0x180000000)
+    struct.pack_into("<I", data, optional + 108, 16)
+    reloc_blocks = []
+    for page_rva, entries in ((0x1000, text_relocs), (0x2000, data_relocs)):
+        if not entries:
+            continue
+        block = struct.pack("<II", page_rva, 8 + len(entries) * 2)
+        block += b"".join(struct.pack("<H", (kind << 12) | offset) for kind, offset in entries)
+        block += b"\0" * (-len(block) % 4)
+        reloc_blocks.append(block)
+    reloc_blob = b"".join(reloc_blocks)
+    struct.pack_into("<II", data, optional + 112 + 5 * 8, 0x3000, len(reloc_blob))
+    for index, (name, rva, raw_pointer, size, chars) in enumerate(sections):
+        entry = section_table + index * 40
+        data[entry : entry + 8] = name.ljust(8, b"\0")
+        struct.pack_into("<IIII", data, entry + 8, size, rva, size, raw_pointer)
+        struct.pack_into("<I", data, entry + 36, chars)
+    data[0x400 : 0x400 + len(reloc_blob)] = reloc_blob
+    return bytes(data)
+
+
+def test_windows_bridge_image_plans_known_text_higlow_repair() -> None:
+    valid = _tiny_pe_image()
+    assert tinyasr_bridge._windows_text_higlow_relocations(valid) == []
+    assert tinyasr_bridge._windows_bridge_repair_plan(valid) is None
+    data_only = _tiny_pe_image(text_relocs=((10, 0x10),), data_relocs=((3, 0x20),))
+    assert tinyasr_bridge._windows_text_higlow_relocations(data_only) == []
+    assert tinyasr_bridge._windows_bridge_repair_plan(data_only) is None
+    bad = _tiny_pe_image(text_relocs=((10, 0x10), (3, 0x20)), data_relocs=((10, 0x20),))
+    assert tinyasr_bridge._windows_text_higlow_relocations(bad) == [0x1020]
+    assert tinyasr_bridge._windows_bridge_repair_plan(bad) == (0x180000000, [0x1020])
+    assert tinyasr_bridge._windows_text_higlow_relocations(b"not a pe") == []
+    assert tinyasr_bridge._windows_bridge_repair_plan(b"not a pe") is None
+    assert tinyasr_bridge._undo_highlow(0x91070080, 0x91070000) == 0x80
+
+
+def test_windows_bridge_repair_plan_rejects_non_tls_executable_relocation() -> None:
+    bad = bytearray(_tiny_pe_image(text_relocs=((3, 0x20),)))
+    struct.pack_into("<I", bad, 0x220, 0x12345678)
+    with pytest.raises(TinyAsrBridgeError, match="unsupported executable relocations"):
+        tinyasr_bridge._windows_bridge_repair_plan(bytes(bad))
+
+
+def test_load_tinyasr_bridge_passes_windows_repair_plan(
+    tmp_path: Path, monkeypatch
+) -> None:
+    bad = _tiny_pe_image(text_relocs=((10, 0x10), (3, 0x20)))
+    path = tmp_path / "bad-bridge.dll"
+    path.write_bytes(bad)
+    seen: list[object] = []
+
+    class DummyBridge:
+        def __init__(self, bridge_path: Path, *, windows_repair=None) -> None:
+            seen.append((bridge_path, windows_repair))
+
+    monkeypatch.setattr(tinyasr_bridge, "TinyAsrBridge", DummyBridge)
+    monkeypatch.setattr(tinyasr_bridge.sys, "platform", "win32")
+    tinyasr_bridge.clear_bridge_cache()
+    try:
+        load_tinyasr_bridge(path)
+    finally:
+        tinyasr_bridge.clear_bridge_cache()
+    assert seen == [(path, (0x180000000, [0x1020]))]
+
+
+def test_windows_bridge_repairs_loaded_library_before_abi_checks(
+    monkeypatch,
+) -> None:
+    library = FakeLibrary()
+    calls: list[tuple[object, int, list[int]]] = []
+    monkeypatch.setattr(tinyasr_bridge.ctypes, "CDLL", lambda _path: library)
+    monkeypatch.setattr(
+        tinyasr_bridge,
+        "_repair_windows_bridge_relocations",
+        lambda lib, base, relocs: calls.append((lib, base, relocs)),
+    )
+    TinyAsrBridge(Path("fake-bridge"), windows_repair=(0x180000000, [0x1020]))
+    assert calls == [(library, 0x180000000, [0x1020])]
