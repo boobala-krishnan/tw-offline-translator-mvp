@@ -62,12 +62,18 @@ This project is not a cloud translation app with an offline label. It is a **loc
 
 ## Screenshots
 
-Captures of the implemented app at a phone-sized viewport (412×915 CSS px, DPR 2), taken from a running local build (Vite dev server with `VITE_LINGUATW_LIVE_MODE=true` + Docker backend reporting **Models ready**). These are headless-browser captures, not photos from a physical Android device.
+Captures of the implemented app at 412 px-wide phone viewports (DPR 2), taken from a running local build (Vite dev server with `VITE_LINGUATW_LIVE_MODE=true` + local backend reporting **Models ready**). The first three use 412×915 CSS px; the TinyASR model-selection capture below uses a taller 412×1365 viewport so the full Settings sheet fits in one image. These are headless-browser captures, not photos from a physical Android device.
 
 | Live (beta) ready | Conversation (Demo offline) | Settings & Privacy |
 |---|---|---|
 | <a href="assets/screenshots/app-live-ready.png"><img src="assets/screenshots/app-live-ready.png" alt="LinguaTW Live beta ready screen with Local Ready status and Start listening button" width="250"/></a> | <a href="assets/screenshots/app-conversation.png"><img src="assets/screenshots/app-conversation.png" alt="Demo mode conversation with three labelled canned Chinese to English phrase cards" width="250"/></a> | <a href="assets/screenshots/app-settings.png"><img src="assets/screenshots/app-settings.png" alt="Settings and Privacy sheet showing Models ready, inference mode, appearance, card order and timings" width="250"/></a> |
 | TopBar `Local · Ready`, Live/Single clip dock, empty session | Three phrases labelled `Demo`, dock `Add demo phrase` (canned, not model output) | `Models ready` at `127.0.0.1:8000`, mode switch, Appearance / Card order / Show timings |
+
+### TinyASR model selection
+
+<a href="assets/screenshots/app-settings-tinyasr.png"><img src="assets/screenshots/app-settings-tinyasr.png" alt="Settings and Privacy sheet with the Speech recognition model selector: Whisper Small Ready and TinyASR Chinese (Traditional) Ready, with TinyASR selected" width="300"/></a>
+
+TinyASR is included as an optional, local-only speech recognition engine alongside the default Whisper Small. This capture shows both engines reported as **Ready** on the backend host, **TinyASR Chinese (Traditional)** selected, and its warm-up hint (the engine loads on the next translation). No engine is marked "recommended," and TinyASR requires explicit asset installation (`python -m linguatw.setup_models --with-tinyasr`).
 
 ---
 
