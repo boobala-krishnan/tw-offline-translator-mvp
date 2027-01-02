@@ -21,7 +21,7 @@
 
 ## Overview
 
-These records describe the decisions made during the Phase 0 audit and implementation on **2026-12-20** and **2026-12-21**. They were written to answer one precise question:
+These records describe the decisions made during the Phase 0 audit and implementation on **2026-12-20**, **2026-12-21**, and the selectable-ASR/TinyASR work on **2026-12-30/31**. They were written to answer one precise question:
 
 > *How do we translate Taiwanese Mandarin to English locally, on a phone browser, without ever silently depending on the cloud?*
 
@@ -34,6 +34,7 @@ This is not a changelog and not marketing copy. It is an **experimentation and c
 - **Honest states over fake readiness** — Demo output is labelled as canned, health reports `runtime_unavailable` / `not_installed` / `ready`, and "Offline Ready" is only claimed when models and runtime are verified ([0005](0005-honest-demo-and-health.md))
 - **Reversible rollouts** — Live (beta) ships behind the build-time `VITE_LINGUATW_LIVE_MODE` flag (off by default) with Single clip and Demo as the unchanged defaults ([0006](0006-live-translation-client-vad.md))
 - **No device claim without device evidence** — Android support is responsive web + PWA shell only; no APK, Capacitor wrap, or on-device translation is claimed ([0004](0004-android-responsive-web-only.md))
+- **Explicit engine choice, no silent fallback** — Whisper remains the default; optional TinyASR is pinned, explicitly installed/selected, loaded only from local files, and never silently substituted ([0007](0007-selectable-asr-engines.md))
 
 ---
 
@@ -77,6 +78,7 @@ Each ADR follows the same structure — **Status / Date, Context, Decision, Cons
 | **Platform** | Responsive web (390 px target, ≥ 44 px controls) + PWA app shell; service worker never intercepts API calls | No measured on-device inference runtime exists yet; a Capacitor wrap would still need a PC backend | [0004](0004-android-responsive-web-only.md) |
 | **Demo & health** | 8-phrase labelled Demo (zero network) + truthful `/health` precedence: `runtime_unavailable` > `not_installed` > `ready` | Users can explore with the backend down, and readiness is never faked | [0005](0005-honest-demo-and-health.md) |
 | **Live mode (beta)** | Client-side `VadSegmenter` (20 ms frames) → bounded sequential queue → existing `/audio` with optional `client_segment_id` / `sequence` | Keeps the tested pipeline; streaming and WASM were evaluated and deferred in the v2 plan | [0006](0006-live-translation-client-vad.md) |
+| **Selectable ASR (optional TinyASR)** | Shared ASR contract/registry; Whisper default; optional TinyASR via pinned native C ABI + explicit `--with-tinyasr` setup; `asr_model` + `/models/asr`; structured 422/503, no fallback | Keeps Whisper parity while allowing an opt-in compact engine; local-only serving and explicit selection preserve privacy/offline guarantees | [0007](0007-selectable-asr-engines.md) |
 
 ---
 
@@ -124,9 +126,9 @@ What each decision rests on — and what it explicitly does **not** yet claim:
 | [0004](0004-android-responsive-web-only.md) | Secure-context and `127.0.0.1`-on-phone networking facts documented for browser testing | **Not tested on a physical Android device**; no airplane-mode on-device translation demonstrated |
 | [0005](0005-honest-demo-and-health.md) | Demo phrasebook is mirrored frontend/backend with a drift-failing test; health precedence covered by tests | History persistence is future work and would require explicit user control |
 | [0006](0006-live-translation-client-vad.md) | Automated checks recorded in the ADR (backend/frontend suites, mocked Web Audio and fake APIs) | **Phase 0 latency gate not freshly measured or signed off**; manual real-Mandarin microphone test, ambient-noise behaviour, a 10-minute soak, and a physical-Android pass are still pending |
-| [0007](0007-selectable-asr-engines.md) | Pinned upstream source/model commits, sizes and SHA-256 recorded; baseline tests recorded; ADR 0007 and integration plan written | **Native Rust bridge not yet built** (no local toolchain/Docker daemon at audit); TinyASR zh pack + Silero VAD not yet downloaded; real inference, peak RAM, latency and Taiwan Mandarin accuracy unmeasured |
+| [0007](0007-selectable-asr-engines.md) | Pinned upstream source/model commits, sizes and SHA-256 recorded; shared registry/Whisper parity, optional native bridge + explicit `--with-tinyasr` install, `/models/asr` + `/audio asr_model`, Settings selector/no-fallback, evaluation protocol/runner, Phase 7 privacy/offline hardening, and `THIRD_PARTY_NOTICES.md`; bridge+Linux smoke and automated tests recorded in `docs/TINYASR_INTEGRATION_PLAN.md` and `docs/EVALS.md` §10–§12 | **No consented Taiwan Mandarin dataset run yet** (no "recommended" engine); real Windows-host TinyASR loading (`WinError 4551` on this host), physical airplane-mode/Android/phone-browser checks, and legal review of third-party redistribution remain pending |
 
-**Key caveats:** ADR 0006 is *Accepted (beta)*, not *proven on device*. The flag stays off by default until the end-of-speech → card latency gate (p95 ≤ 4.0 s) is measured fresh with real speech and the manual microphone check passes. ADR 0007 is *Accepted* as a design, not *proven*: TinyASR must report `runtime_unavailable`/`not_installed` and must not be presented as ready or recommended until its native runtime and assets are built/verified and its Taiwan Mandarin evaluation passes.
+**Key caveats:** ADR 0006 is *Accepted (beta)*, not *proven on device*. The flag stays off by default until the end-of-speech → card latency gate (p95 ≤ 4.0 s) is measured fresh with real speech and the manual microphone check passes. ADR 0007 is *Accepted* and implemented through Phase 8, but TinyASR is not *proven* for release: it must report `runtime_unavailable`/`not_installed` when unavailable, must not be presented as ready or recommended, and still needs a real consented Taiwan Mandarin dataset run, permissive Windows-host loading verification, physical airplane-mode/device checks, and third-party legal review.
 
 ---
 
@@ -134,9 +136,9 @@ What each decision rests on — and what it explicitly does **not** yet claim:
 
 Decisions this log intentionally leaves open, in the order the ADRs queue them:
 
-- **0007 phases 1–8** — shared ASR engine contract with Whisper parity, optional TinyASR native bridge + explicit setup flag, `/models/asr` and `/audio asr_model`, Settings selector, and Taiwan Mandarin evaluation before any TinyASR "recommended" label (see [`docs/TINYASR_INTEGRATION_PLAN.md`](../TINYASR_INTEGRATION_PLAN.md))
+- **0007 follow-up (evaluation + manual gates)** — Phases 0–8 are implemented/documented; still pending are a consented Taiwan Mandarin dataset run under [`docs/EVALUATION_PROTOCOL.md`](../EVALUATION_PROTOCOL.md) before any TinyASR "recommended" label, physical airplane-mode/Android checks, Windows-host DLL loading, and legal review (see [`docs/TINYASR_INTEGRATION_PLAN.md`](../TINYASR_INTEGRATION_PLAN.md), [`docs/EVALS.md`](../EVALS.md) §11–§12)
 - **0006 follow-up** — fresh end-of-speech → card latency measurement on real Mandarin speech, plus the manual microphone/noise/soak checks, before `VITE_LINGUATW_LIVE_MODE` defaults to on
-- **0004 backlog (Phase 4)** — choose an on-device inference runtime (native bindings vs WASM) from measurements, app-private model storage, then a signed APK/AAB verified in airplane mode
+- **0004 backlog / separate future work** — standalone Capacitor/APK packaging or an on-device TinyASR WASM/native runtime needs a new ADR, licence/runtime review, app-private model storage/consent UX, device measurements, then a signed APK/AAB verified in airplane mode; the selectable-ASR feature delivers no APK
 - **0005 follow-up** — persistent history only with explicit user control; today it is tab-memory only
 - **0001 / 0006 re-evaluation** — compressed uploads, streaming partials, overlap handling, or background recording require a *new* ADR; none are claimed by the current records
 

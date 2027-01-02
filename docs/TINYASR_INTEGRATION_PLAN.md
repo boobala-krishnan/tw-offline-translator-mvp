@@ -1,6 +1,6 @@
 # TinyASR Integration Plan — Selectable Local ASR Engines
 
-Status: **Phases 0–6 implemented; real TinyASR build, asset install, and Linux smoke verified (2026-12-30); Phase 6 protocol/runner verified with deterministic tests (2026-12-31) and a consented Taiwan Mandarin dataset run still pending; Phases 7–8 pending.** Decision record:
+Status: **Phases 0-8 implemented and documented; real TinyASR build, asset install, and Linux smoke verified (2026-12-30); Phase 6 protocol/runner verified with deterministic tests and a consented Taiwan Mandarin dataset run still pending (2026-12-31); Phase 7 privacy/offline/security audit hardened and verified with deterministic tests (2026-12-31), physical airplane-mode/Android manual checks pending; Phase 8 documentation/release-readiness sweep completed (2026-12-31); Windows TinyASR access-violation root cause fixed by pinning Rust 1.100.1 with validated in-memory TLS-relocation repair/guard in the loader (2027-01-01), TinyASR runs on this host with the existing allowed DLL while direct loading of the newly built DLL remains blocked by Smart App Control; no APK delivered and no engine "recommended".** Decision record:
 [`docs/adr/0007-selectable-asr-engines.md`](adr/0007-selectable-asr-engines.md).
 
 This document records the Phase 0 baseline, the verified TinyASR facts, the chosen architecture and
@@ -53,7 +53,7 @@ No pre-existing failures were observed. Note: `docs/EVALS.md` still records the 
 | UI | `web/src/components/SettingsSheet.tsx`, `EntryCard.tsx`, `ConversationList.tsx`, `LivePanel.tsx`, `StatusBanner.tsx`, `TopBar.tsx` | Settings has privacy summary, mode picker, backend status with "Model details" (ASR/MT id + state), preferences. EntryCard details show seq, audio ms, infer ms, OpenCC/raw; no engine name. |
 | Frontend tests | `web/src/**/*.test.ts(x)` | 11 files / 127 tests: `App.test.tsx`, `App.live.test.tsx`, `api/client.test.ts`, audio tests, `live/segment-queue.test.ts`, `errors.test.ts`, `conversation.test.ts`, `config.test.ts`, `demo/phrasebook.test.ts`. |
 | Live queue | `web/src/live/segment-queue.ts` | Constructed with `{api, callbacks}`; retries 502/503/504 once; treats 422 `no_speech` as skip; treats contract errors as fatal. Needs engine ID passed through to each request. |
-| Docs | `README.md`, `docs/DEEPWIKI.md`, `docs/DEVELOPMENT_IMPLEMENTATION.md`, `docs/EVALS.md`, `docs/AUDIT.md`, `docs/adr/0001…0006`, `docs/adr/README.md` | Sources of truth; to be updated at their phases (Phase 8 docs sweep). |
+| Docs | README.md, docs/DEEPWIKI.md, docs/DEVELOPMENT_IMPLEMENTATION.md, docs/EVALS.md, docs/AUDIT.md, docs/adr/0001–0006, docs/adr/README.md, THIRD_PARTY_NOTICES.md | Sources of truth; updated through Phase 8 (2026-12-31; see Phase 8 result). |
 
 Contracts that must remain compatible: `/health` schema and semantics; `/audio` without `asr_model`
 (Whisper default, same response fields and values); `/translate` and `/demo`; structured error envelope
@@ -355,18 +355,19 @@ third-party notices/attribution file. Add the ADR 0007 index entries (done in Ph
 After explicit user approval for the toolchain build and pinned asset download:
 
 - **Toolchain finding.** The pinned upstream uses unstable x86 target features (AVX-512/AVX-VNNI),
-  so stable Rust 1.85 fails with 178 errors. `Dockerfile` and `Dockerfile.windows` now use
-  `rust:1.101-bookworm` plus pinned `nightly-2026-12-29`; both build cleanly with no warnings after
+  so stable Rust 1.85 fails with 178 errors. The original `Dockerfile` and `Dockerfile.windows` used
+  `rust:1.101-bookworm` plus pinned `nightly-2026-12-29`; both built cleanly with no warnings after
   switching the C ABI handle to `*mut c_void`. Docker outputs are ignored build artifacts:
   `libtinyasr_bridge.so` (1,285,624 bytes, Linux x86_64) and cross-compiled `tinyasr_bridge.dll`
-  (1,248,256 bytes, Windows x86_64, MinGW static CRT).
+  (1,248,256 bytes, Windows x86_64, MinGW static CRT). That Windows build was later found to contain
+  the Rust 1.101 `windows-gnu` native-TLS relocation bug (see the 2027-01-01 Windows fix below);
+  `Dockerfile.windows` is now pinned to Rust 1.100.1 while the Linux `Dockerfile` keeps the nightly.
 - **Host policy limitation.** On this Windows host, `ctypes.CDLL` rejects the locally built DLL
   with `OSError: [WinError 4551] An Application Control policy has blocked this file` (including
   when copied to a temp directory). The real smoke therefore ran through the actual backend
   `Settings.from_env()` / `ModelManager` / `TinyAsrEngine` code in a Linux container with the
   Docker-built `.so`, the host model cache mounted read-only, and `HF_HUB_OFFLINE=1`,
-  `TRANSFORMERS_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`. Windows DLL loading remains untested on a
-  policy-permitting host.
+  `TRANSFORMERS_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`. This remains true for the rebuilt 1.100.1 DLL.
 - **Asset installation verified.** `python -m linguatw.setup_models --with-tinyasr` downloaded and
   verified both pinned files (compressed sizes and SHA-256 matched the manifest constants):
   - `zh.tzf.gz` 37,248,428 bytes → `zh.tzf` 49,852,403 bytes, SHA-256
@@ -438,6 +439,10 @@ After explicit user approval for the toolchain build and pinned asset download:
   responses still show `asr_model`. Demo mode stays canned and never shows ASR engine metadata or claims
   TinyASR. New `web/src/asr.ts` holds status helpers. Live mode passes the selected engine through
   `SegmentQueue` to every segment request.
+- Post-review correction: a ready selected engine waiting for lazy warm-up now remains `Ready` with the
+  warm-up hint instead of showing a misleading persistent `Loading` badge; `Loading` is reserved for
+  catalog reads/selection validation. The engine still loads on the first translation (corrected during
+  Phase 8 manual review).
 - Frontend verification: `npm test -- --run` **147 passed across 12 files** (127 prior + 20 new tests:
   `asr.test.ts`, client catalog/`asr_model`, error hints, segment queue pass-through, and App
   selector/status/validation/no-fallback/old-backend/live/demo flows), `npm run typecheck` clean,
@@ -470,8 +475,90 @@ After explicit user approval for the toolchain build and pinned asset download:
   are not Phase 6 evaluation results. A release-gate dataset (protocol §2.3: ≥300 speech + ≥20 silence
   clips, ≥20 speakers, bucket coverage) and its consent/license record must be supplied locally by the
   user before running the runner against both engines and recording results in `docs/EVALS.md`. The
-  TinyASR accuracy claims therefore remain unmeasured, and host-native Windows TinyASR still requires a
-  policy-permitting host or the Linux container.
+  TinyASR accuracy claims therefore remain unmeasured, and loading the rebuilt Windows TinyASR DLL still
+  requires a policy-permitting/signed host (or use of the Linux container).
+
+### Phase 7 result (2026-12-31)
+
+- **Audit completed** across backend serving/config/setup/asset installer, frontend API/UI/service worker,
+  dependencies/native-binary build path, and docs. Serving remains offline-locked with no inference
+  network code; `setup_models` remains the only network command and `--with-tinyasr` stays explicit
+  opt-in. No prebuilt native bridge binary or model weights are committed; no APK/on-device runtime is
+  delivered. Findings and the pending manual checklist are recorded in `docs/EVALS.md` §11.
+- **Hardened TinyASR download safety:** `backend/linguatw/tinyasr_assets.py` now validates initial URLs
+  and every redirect hop as HTTPS on `huggingface.co` or `*.huggingface.co`/`*.hf.co`, default port 443,
+  no URL credentials, and caps redirects at 10. Checksum-before-decompress, 512 MiB decompressed cap,
+  fixed installed filenames, staging/fsync/atomic swap/rollback/cleanup and uninstall isolation remain.
+- **Hardened service worker:** `web/public/sw.js` (`linguatw-shell-v4`) now explicitly bypasses
+  same-origin backend API paths (`/api`, `/audio`, `/translate`, `/health`, `/models`, `/demo`,
+  `/openapi.json`) before cache-first handling, in addition to non-GET/cross-origin requests, so API or
+  audio responses cannot be cached even behind a same-origin reverse proxy.
+- **Clarified backend-host truthfulness:** Settings & Privacy and Live/single status copy now say
+  inference runs on the backend host at the configured address, not on the phone unless the backend runs
+  on the phone; phone `127.0.0.1` is documented as the phone itself (`adb reverse`/LAN required). Engine
+  selection only re-reads `GET /models/asr` and never installs.
+- **Tests added:** 19 backend deterministic tests in `backend/tests/test_privacy_offline.py` (no-network
+  startup/discovery/both-engines serving, missing TinyASR `503` with no fetch/fallback, log/error leak
+  checks, URL/redirect policy, pre-open rejection, decompressed cap cleanup) and 13 frontend tests (12
+  service-worker VM exclusion tests + 1 backend-host/selection-no-install App test).
+- **Verified:** backend **260 passed** (241 prior + 19), Ruff clean; frontend **160 passed / 13 files**
+  (147 prior + 13), `typecheck`/`lint`/`build` clean (2026-12-31). Existing Phase 6 real-dataset caveat,
+  host Windows TinyASR DLL Application Control block, and physical airplane-mode/Android/phone-browser
+  checks remain pending; no model download or physical-device run was performed in Phase 7.
+- **Separate future work:** standalone Android APK/Capacitor packaging and on-device WASM/native TinyASR
+  runtime are explicitly out of scope for this feature and need their own ADR, licence/runtime review,
+  storage/consent UX, device measurements, and airplane-mode device verification.
+
+### Phase 8 result (2026-12-31)
+
+- **Documentation and release-readiness sweep completed** across existing docs: `README.md` (selection,
+  setup, API field, sizes, limitations, licenses), `docs/DEEPWIKI.md` (architecture/request lifecycle,
+  registry, status, config), `docs/DEVELOPMENT_IMPLEMENTATION.md` (exact changes and feature phases),
+  `docs/EVALS.md` §12 (final checks and evaluation plan reference), ADR 0007 and its index, this plan,
+  `RELEASE_NOTES.md`, `FIRST_RELEASE_CHECKLIST.md`, `backend/.env.example`, and OpenAPI metadata.
+- **Attribution notices added:** `THIRD_PARTY_NOTICES.md` records pinned model/repository revisions,
+  Apache-2.0 / MIT / CC-BY-4.0 / CC BY 3.0 attribution, the GPL-3.0-or-later PyPI binding exclusion,
+  native-bridge notice obligations, and the direct dependency summary. Complete transitive notices and
+  legal review remain pending before any redistribution.
+- **Honest release status:** this remains a developer-preview/source handoff, not a production or Android
+  release. No APK/Capacitor package or on-device WASM/native runtime is delivered. No engine is marked
+  "recommended"; the consented Taiwan Mandarin dataset run, physical airplane-mode/Android checks,
+  loading the rebuilt Windows TinyASR DLL on a policy-permitting host, and third-party legal review
+  remain pending.
+- **Final verification:** recorded in `docs/EVALS.md` §12 after the Phase 8 edits (backend and frontend
+  tests, Ruff/typecheck/lint/build/git diff check).
+
+### Windows TinyASR access-violation fix (2027-01-01)
+
+Manual Windows-host testing of `POST /audio` with TinyASR selected returned HTTP 500 from a native access
+violation. A vectored-exception probe and PE relocation analysis found the faulting instruction at RVA
+`0xd3ca8` (`movzx eax, byte [rax+0x80]`, a TLS access) reading `0x91070080` because Windows had added
+the ASLR base delta to a displacement. The nightly DLL had **89 `IMAGE_REL_BASED_HIGHLOW` (type 3)
+relocations, all on TLS-offset fields in `.text`** — the Rust 1.101 `windows-gnu` native-TLS regression,
+not a model/asset/bridge-API problem.
+
+- `Dockerfile.windows` is pinned to `rust:1.100.1-bookworm`; the rebuilt DLL has 1,262,592 bytes,
+  SHA-256 `297D987C40BF679AB34867A695639A0C86143263782CD047F9574FAAD995185A`, and **0** type 3
+  relocations in `.text`, versus 89 in the nightly DLL.
+- `backend/linguatw/services/tinyasr_bridge.py` computes a Windows PE relocation plan before loading:
+  for the known bug it requires all executable type 3 fields to be small TLS offsets (`<= 0xFFFF`) and a
+  valid PE image base, then after `ctypes.CDLL` and before any export/ABI call undoes the loader's
+  erroneous ASLR delta in memory (`VirtualProtect` → patch → restore page protection, idempotent per
+  module base). Unsupported executable type 3 relocations raise a structured error through the existing
+  `503 runtime_unavailable` path. Four model-free tests cover the parser/plan, rejection, cache/loader
+  plumbing, and repair-before-ABI ordering (`backend` total **264 passed**, Ruff clean).
+- Real-Windows proof on this host: with the existing allowed nightly DLL (89 type 3 fields) repaired in
+  memory by the backend loader, `GET /models/asr` reports TinyASR `installed=true`,
+  `dependencies_available=true`, `ready=true`, `state=ready`; `POST /audio` with
+  `asr_model=tinyasr-zh-traditional` loaded the engine (`loaded=true`) and returned a structured
+  `422 no_speech` for the tone probe instead of the earlier HTTP 500/access violation. The rebuilt 1.100.1
+  DLL also passed a Wine loader smoke (`abi=1`, `upstream=10`, local models loaded, empty/one-sample/tone
+  returned empty transcripts, bad language returned the expected error).
+- **Still pending:** this host's Smart App Control blocks loading the newly built unsigned 1.100.1 DLL
+  (`WinError 4551`), so direct real-Windows loading of the rebuilt DLL remains unverified here and needs
+  a policy-permitting or signed host; the existing allowed nightly DLL is the one running through
+  validated in-memory repair. A backend restart is required after updating the loader. Details are in
+  `docs/EVALS.md` §12.5.
 
 ---
 
@@ -481,28 +568,34 @@ After explicit user approval for the toolchain build and pinned asset download:
 |---|---|---|
 | 0 | Audit, baseline, TinyASR/licence research, ADR 0007, this plan, ADR index | **Done**; stop for user review/commit |
 | 1 | ASR abstraction (`AsrEngine`, registry, Whisper adapter) + tests; Whisper parity; default unchanged | **Done**; 109 backend tests passed, Ruff clean; stop for review/commit |
-| 2 | TinyASR bridge crate + setup assets/`--with-tinyasr` + `TinyAsrEngine` (C ABI, local files, errors, lifecycle) + tests; real smoke only if toolchain + approved download available | **Implemented and smoke-verified on Linux**; 125 backend tests passed, Ruff clean; real Linux `.so` build, verified asset install, 10-clip smoke with measured CER/latency/RSS recorded above; Windows DLL built but host policy blocks loading; stop for review/commit |
+| 2 | TinyASR bridge crate + setup assets/`--with-tinyasr` + `TinyAsrEngine` (C ABI, local files, errors, lifecycle) + tests; real smoke only if toolchain + approved download available | **Implemented and smoke-verified on Linux**; 125 backend tests passed, Ruff clean; real Linux `.so` build, verified asset install, 10-clip smoke with measured CER/latency/RSS recorded above; Windows DLL built (Rust 1.101 relocation bug later fixed by pinning 1.100.1; host policy blocks loading newly built DLLs, but the existing allowed DLL runs via validated in-memory repair); stop for review/commit |
 | 3 | API selection (`asr_model`), `/models/asr`, response metadata, `/health` compatibility, OpenAPI/tests | **Implemented**; 422/503/500 mapping, default parity, no downloads/loads in discovery, no path leakage; stop for review/commit |
 | 4 | Setup flag + checksum/atomic install/repeatability + docs for uninstall + tests | **Implemented**; 157 backend tests passed, Ruff clean; explicit opt-in, integrity/rollback/repeatability, offline-lock, uninstall docs; stop for review/commit |
 | 5 | Frontend model list/selector/status/metadata/error handling + tests | **Done**; 147 frontend tests passed (12 files), typecheck/lint/build clean; Settings selector, card engine metadata, explicit Whisper action with no auto fallback, old-backend/demo handling; stop for review/commit |
 | 6 | Taiwan Mandarin evaluation protocol + optional local runner | **Done (tooling)**; 241 backend tests passed (157 prior + 84 new), Ruff clean; protocol + offline stdlib runner + deterministic tests; no consented Taiwan Mandarin dataset run yet; no "recommended" badge; stop for review/commit |
-| 7 | Privacy/offline/security audit + tests/manual checklist | Offline evidence documented; service worker excludes API; stop for review/commit |
-| 8 | Docs, release notes, checklist, notices, final handoff report | Docs consistent with measured state; full checks recorded; stop for review/commit |
+| 7 | Privacy/offline/security audit + tests/manual checklist | **Done (automated)**; 260 backend tests passed (241 prior + 19 new), Ruff clean; 160 frontend tests passed (13 files; 147 prior + 13 new), typecheck/lint/build clean; URL/redirect and service-worker API-exclusion hardening, backend-host/phone wording, no-network/missing-engine/no-leak tests, docs updated with pending physical airplane-mode/Android manual checklist; stop for review/commit |
+| 8 | Docs, release notes, checklist, notices, final handoff report | **Done**; README/DEEPWIKI/DEVELOPMENT_IMPLEMENTATION/EVALS/ADR/plan/release notes/checklist/.env.example/OpenAPI updated; `THIRD_PARTY_NOTICES.md` added; full checks recorded; stop for review/commit. No APK and no "recommended" engine; real-dataset/manual/legal gates remain pending |
 
 ## 5. Risks and open items
 
-1. **Native build availability (resolved for Linux smoke; Windows load blocked on this host).**
-   The pinned upstream requires nightly Rust (stable 1.85 fails on unstable AVX-512/AVX-VNNI target
-   features). Docker builds with pinned `nightly-2026-12-29` produced a working Linux `.so` and a
-   cross-compiled Windows DLL. This host's Application Control policy blocks loading the DLL
-   (`WinError 4551`), so Windows runtime loading still needs verification on a permissive host;
-   serving hosts without a built bridge continue to report `runtime_unavailable`.
+1. **Native build availability (Linux verified; Windows root cause fixed, direct load blocked here).**
+   The pinned upstream requires nightly Rust on Linux (stable 1.85 fails on unstable AVX-512/AVX-VNNI
+   target features), so `Dockerfile` keeps `nightly-2026-12-29`. Windows builds must use
+   `Dockerfile.windows` (Rust 1.100.1): the original nightly `windows-gnu` build contained 89 type 3
+   HIGHLOW TLS relocations in `.text`, causing the Windows access violation; the backend now validates
+   the PE image base/values and repairs those known small TLS offsets in memory before ABI calls, and
+   rejects unsupported executable relocations with a structured error. This host's Smart App Control
+   policy blocks loading the newly built unsigned 1.100.1 DLL (`WinError 4551`), so direct load of the
+   fixed build still needs a policy-permitting/signed Windows host; the existing allowed nightly DLL now
+   runs on this host via the in-memory repair. Serving hosts without a usable bridge continue to report
+   `runtime_unavailable`.
 2. **Explicit approval to download model assets (granted and exercised 2026-12-30).** The zh pack +
    VAD were downloaded and checksum-verified through the explicit `--with-tinyasr` path only; serving
    remains network-free and offline-locked.
 3. **Licence recency / legal review.** Apache-2.0 relicense is one day old at audit; no tagged release;
-   PyPI binding remains GPL-3.0-or-later; YODAS v3 attribution. Obtain legal review before
-   redistribution; include notices if shipping native binary.
+   PyPI binding remains GPL-3.0-or-later; YODAS v3 attribution. `THIRD_PARTY_NOTICES.md` now records
+   obligations and a direct-dependency summary, but complete transitive notices and legal review remain
+   pending before redistributing a native binary, image, or app.
 4. **Taiwan Mandarin accuracy unknown.** Upstream Chinese benchmark does not establish Taiwan accents,
    vocabulary or noise performance; evaluation gate required before any "recommended" label. The
    10-clip Common Voice smoke (mean CER 9.0%) is preliminary only.
@@ -515,8 +608,9 @@ After explicit user approval for the toolchain build and pinned asset download:
 7. **Native bridge maintenance.** Thin wrapper around pinned C ABI; upstream has no release tags and
    may change API (currently version 10). Pin commit + verify `tinyasr_version() == 10`; fail clearly
    on mismatch. `tinyasr_load_file` path strings must be UTF-8; Windows path handling needs care.
-8. **Silero VAD licence notice (MIT)** must accompany any binary/model distribution; include it with
-   the bridge build outputs.
+8. **Silero VAD licence notice (MIT)** must accompany any binary/model distribution; it is recorded in
+   `THIRD_PARTY_NOTICES.md` and `backend/native/tinyasr-bridge/README.md`, and must also be included
+   with any redistributed bridge build output.
 9. **No Windows wheel / no Android path change.** The PyPI route is rejected; Windows dev hosts
    without Rust keep TinyASR unavailable. Browser WASM/Android remains future work requiring its own
    ADR and measurements; documentation must continue to say responsive web + PWA shell only.

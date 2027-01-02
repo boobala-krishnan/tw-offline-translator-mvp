@@ -33,7 +33,7 @@ class ModelsStatus(BaseModel):
 
 
 class AsrEngineInfo(BaseModel):
-    id: str
+    id: str = Field(description="Stable engine ID accepted by POST /audio asr_model.")
     name: str
     family: str
     runtime: str
@@ -41,11 +41,13 @@ class AsrEngineInfo(BaseModel):
     script: str
     offline: bool
     download_bytes: int = Field(ge=0, description="Verified compressed download size in bytes.")
-    download_label: str
+    download_label: str = Field(
+        description="Human-readable compressed download size; not installed app size or peak RAM."
+    )
     ram_note: str = Field(description="Labelled upstream estimate or local measurement.")
-    source: str
-    license: str
-    attribution: str
+    source: str = Field(description="Pinned upstream model/asset repository and revision/source.")
+    license: str = Field(description="License identifier(s) and required attribution summary.")
+    attribution: str = Field(description="Attribution names to preserve with redistribution.")
     installed: bool
     dependencies_available: bool
     loaded: bool

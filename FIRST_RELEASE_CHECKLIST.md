@@ -1,21 +1,22 @@
 # LinguaTW First Release Checklist
 
 Check items only after verification. Do not mark roadmap goals complete based on the scaffold.
-Verified items below were executed on 2026-12-20, with Live (beta) automated additions on 2026-12-21;
-evidence is in `docs/EVALS.md`. This release is a **developer preview / prototype** (see Release
-decision).
+Verified items below were executed on 2026-12-20, with Live (beta) automated additions on 2026-12-21 and
+selectable ASR/TinyASR additions on 2026-12-30/31; evidence is in `docs/EVALS.md` and
+`docs/TINYASR_INTEGRATION_PLAN.md`. This release is a **developer preview / prototype** (see Release
+decision). TinyASR remains optional and no engine is marked "recommended".
 
 ## Repository hygiene
 - [ ] Confirm repo name, description, topics, and visibility. *(No git repository/remote exists on the build host.)*
 - [x] Scan for secrets, tokens, personal data, recordings, and private transcripts. *(Secret-pattern scan over 95 source files: no matches; no audio/env/binary files in the source tree.)*
 - [x] Confirm `.gitignore` excludes model weights, datasets, caches, audio, and env files. *(`.gitignore` added and reviewed; `.env.example` files explicitly re-included.)*
-- [ ] Review MIT license scope and third-party notices/terms. *(`LICENSE` added; model licenses recorded, legal review pending.)*
+- [ ] Review MIT license scope and third-party notices/terms. *(`LICENSE` added; `THIRD_PARTY_NOTICES.md` records pinned models, runtime/dependency attribution, and caveats; complete transitive notices and legal review pending.)*
 - [x] Confirm README claims match implementation. *(README rewritten with verified vs. unverified table and known limitations.)*
 - [ ] Add maintainer contact/support route. *(Not added; use repository issues when published.)*
 
 ## Build and installation
-- [x] Verify clean frontend install and build. *(`npm ci` exit 0, 0 vulnerabilities; typecheck/lint pass; **128 tests** pass on 2026-12-21 incl. Live beta; `npm run build` succeeds. 2026-12-20 baseline: 46 tests.)*
-- [x] Verify backend setup on Windows. *(CPython 3.12.16 venv; requirements installed; **101 tests** + ruff pass on 2026-12-21; native real-model re-run on 2026-12-21 blocked by host Application Control policy on `import torch`.)*
+- [x] Verify clean frontend install and build. *(`npm ci` exit 0, 0 vulnerabilities; typecheck/lint pass; **160 tests / 13 files** pass on 2026-12-31 incl. selectable ASR + Live beta; `npm run build` succeeds. Earlier: 147 on 2026-12-31 Phase 5, 128 on 2026-12-21, 46 on 2026-12-20.)*
+- [x] Verify backend setup on Windows. *(CPython 3.12.16 venv; requirements installed; **264 tests** + ruff pass on 2027-01-01; Whisper/TinyASR API runs verified on the host; loading a newly built unsigned Windows TinyASR DLL is blocked by host Smart App Control, so the existing allowed DLL runs via validated in-memory relocation repair and direct load of the rebuilt 1.100.1 DLL remains pending on a policy-permitting host; Linux container smoke also ran.)*
 - [x] Verify backend setup on Linux. *(Linux CPU container via Docker Desktop 4.103.0: image builds, `/health` `models_ready: true`, 101 tests + ruff pass in container, real `/audio` HTTP 200 for an English 5 s smoke clip at ~2.3–3.5 s warm. macOS and real Mandarin speech still unverified.)*
 - [x] Test `/health`, `/demo`, `/translate`, and `/audio`. *(Live backend: /health 200, /demo 200, /translate 200, /audio 200 with real clip; error paths via HTTP + tests.)*
 - [x] Document model download, cache, disk/RAM needs, and first-run steps. *(README + DEEPWIKI + `.env.example`: pinned revisions, ~1.2 GiB cache size, `python -m linguatw.setup_models`; RAM not measured and marked unverified.)*
@@ -48,6 +49,27 @@ decision).
 - [ ] Publish device/model/config details and results. *(Basic host/device/model/revision noted; no formal benchmark report.)*
 - [ ] Define release gates based on measured results. *(Recommended next steps listed in `docs/EVALS.md` §8; gates not yet calibrated on measurements.)*
 
+## Selectable ASR / optional TinyASR — opt-in gate
+
+Whisper Small remains the default; TinyASR is optional and explicitly selected only after the operator
+builds the pinned bridge and runs the explicit asset setup. No engine is marked "recommended" until the
+real Taiwan Mandarin evaluation passes. Do not claim Android/APK support from this feature.
+
+- [x] Whisper default and regression parity; explicit `asr_model` selection; unknown ID → structured `422 unknown_asr_model`; known unready → structured `503` with no fallback; `/health` backwards compatible; `/translate` unchanged. *(264 backend tests + ruff, 2027-01-01.)*
+- [x] Shared ASR registry/Whisper adapter/real TinyASR local adapter; one active ASR engine with safe switching; no path/content leakage; inference and readiness make no network calls. *(Backend tests incl. Phase 7 19-test privacy/offline suite.)*
+- [x] `GET /models/asr` metadata/readiness (no downloads/loads/paths); OpenAPI documents selection/discovery and license/attribution metadata; result engine metadata shown in UI. *(Backend/frontend tests + real Linux smoke.)*
+- [x] Explicit `--with-tinyasr` setup only; checksum/size verification before decompression; URL/redirect allowlist; atomic staging/rollback; repeatable verify; isolated uninstall; default setup never downloads TinyASR. *(Backend tests + Linux smoke; no weights/binaries committed.)*
+- [x] Settings selector/readiness states, record-blocking for unready engine, explicit "Use installed Whisper" with no automatic fallback, session-only preference, old-backend/malformed-catalog handling, Demo never claims TinyASR. *(160 frontend tests / 13 files, typecheck/lint/build clean, 2026-12-31.)*
+- [x] Privacy/offline automated checks: no cloud fallback/telemetry/persistence, content-free logs, service worker bypasses API paths, engine selection never installs, missing TinyASR returns 503 with no fetch/fallback. *(Phase 7 tests + docs/EVALS §11.)*
+- [x] Taiwan Mandarin evaluation protocol + offline runner with deterministic tests; reports carry no recommendation. *(docs/EVALUATION_PROTOCOL.md; 84 evaluation tests.)*
+- [x] Documentation, release notes, checklist, `.env.example`, OpenAPI, and `THIRD_PARTY_NOTICES.md` updated. *(Phase 8, 2026-12-31.)*
+- [ ] Real consented Taiwan Mandarin dataset run under protocol `1.0` for both engines; no "recommended" label before it passes. *(Pending user-supplied/approved dataset; earlier 10/20-clip smokes are preliminary.)*
+- [ ] Physical OS airplane-mode-after-setup run for both installed engines (application-level offline tests passed only).
+- [ ] Physical Android browser/phone-to-LAN or `adb reverse` test for selectable ASR; backend host vs phone wording verified in UI/tests only.
+- [x] Windows TinyASR inference root cause fixed and guarded: Rust 1.101+ `windows-gnu` native TLS emitted 89 HIGHLOW `.text` relocations that Windows corrupted under ASLR; `Dockerfile.windows` now pins Rust 1.100.1 (0 such relocations), and the backend validates the PE image base/relocations and repairs the existing DLL's known small TLS HIGHLOW entries in memory before ABI checks (unsupported executable relocations are rejected with a structured error). Real-Windows `/models/asr` ready state and `/audio` with TinyASR selected verified on this host after backend restart; 1.100.1 DLL also passed Wine smoke. *(264 backend tests + ruff.)*
+- [ ] Load the rebuilt Rust 1.100.1 Windows TinyASR DLL directly on a policy-permitting/signed Windows host. *(This host's Smart App Control blocks newly built unsigned DLLs with `WinError 4551`; the existing allowed nightly DLL is the one running through validated in-memory repair.)*
+- [ ] Legal review of TinyASR/model/relicensing, Silero MIT, CC-BY-4.0 attribution, YODAS v3, and complete transitive notices before redistributing binaries/images/weights.
+
 ## Live translation (beta) — opt-in gate
 
 Live (beta) is compiled only with `VITE_LINGUATW_LIVE_MODE=true` (default `false`; Single clip remains
@@ -64,9 +86,12 @@ selected on load). Do not enable it by default or call it released until the man
 - [ ] Fresh real-model live E2E network capture confirming only shell assets, `/health`, `/audio`. *(Covered by code/tests but not re-captured in a live real-model session on 2026-12-21.)*
 
 ## Android release (if claiming Android support)
-Currently **not claimed**: responsive web UI + PWA shell only. Live (beta) does not change this: microphone
-capture is in a mobile browser only, requires a secure context, stops when the tab is hidden, and has no
-background/screen-lock recording or APK.
+Currently **not claimed**: responsive web UI + PWA shell only. Live (beta) and selectable ASR/TinyASR do
+not change this: microphone capture is in a mobile browser only, requires a secure context, stops when the
+tab is hidden, and there is no background/screen-lock recording, APK, or on-device WASM/native runtime.
+Standalone APK/Capacitor packaging and an on-device TinyASR runtime are separate future work requiring a
+new ADR, license/runtime review, app-private storage/consent UX, device measurements, and airplane-mode
+verification.
 - [ ] Package UI in native shell or native app.
 - [ ] Select and validate on-device inference runtime.
 - [ ] Test microphone lifecycle, permissions, interruptions, foreground/background.

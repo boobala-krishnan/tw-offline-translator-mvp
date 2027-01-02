@@ -16,8 +16,10 @@ speech translator MVP. Target flow:
 1. User opens the app on an Android phone (or desktop browser).
 2. User taps Start recording and grants microphone permission.
 3. App captures a short audio clip in the browser.
-4. A local ASR model transcribes Taiwan Mandarin into Traditional Chinese.
-5. A local translation model translates the transcript into English.
+4. A local ASR model transcribes Taiwan Mandarin into Traditional Chinese (Whisper Small by default;
+   optional TinyASR only when explicitly selected and installed).
+5. A local translation model translates the transcript into English; OpenCC `s2twp` normalises the
+   transcript to Traditional Chinese (Taiwan) between ASR and translation.
 6. App displays paired Chinese/English conversation cards; user can copy text or clear history.
 7. Demo mode lets users explore the UI without microphone, backend, models or network, clearly labelled
    as canned output.
@@ -66,10 +68,37 @@ speech translator MVP. Target flow:
 - Dataset material is for evaluation/training, not a runtime engine; check licenses before downloading or
   redistributing. Do not commit weights, datasets, audio, credentials or build artifacts.
 
+### Selectable ASR / optional TinyASR (ADR 0007)
+- Whisper Small remains the default and unchanged when `asr_model` is omitted/blank. TinyASR is an
+  **optional, explicitly user-selectable** local engine, never a replacement and never "recommended"
+  before Taiwan Mandarin evaluation.
+- `/audio` accepts an explicit validated `asr_model`: unknown ID -> structured `422 unknown_asr_model`;
+  known but unready/unavailable -> structured `503`; no silent fallback to Whisper or a cloud service.
+  `GET /models/asr` exposes engine metadata and cache/runtime readiness without downloading or loading
+  anything. `/health` keeps reporting default Whisper readiness; `/translate` stays independent.
+- Setup remains explicit: `python -m linguatw.setup_models` installs Whisper + Marian;
+  `--with-tinyasr` additionally downloads the pinned TinyASR zh pack + Silero VAD after exact size and
+  SHA-256 verification. Selecting an engine never installs or downloads anything. No weights or
+  prebuilt native libraries are committed.
+- At most one ASR engine is loaded at a time (switch unloads the previous engine); TinyASR inference
+  runs only from local files through the pinned C ABI bridge. The PyPI `tinyasr` package
+  (GPL-3.0-or-later) is not used.
+- Settings & Privacy shows engine name, language/script, size, and honest state (`Ready`, `Not
+  installed`, `Loading`, `Unavailable`, `Error`); recording is blocked when the selected engine is
+  not ready, with an explicit "Use installed Whisper" action and no automatic fallback. Ready engines
+  load lazily on the next translation: they keep a `Ready` badge plus a separate warm-up hint, while
+  `Loading` is used only during catalog reads/selection validation. Engine metadata is shown in
+  real-result Details; Demo remains canned and never claims TinyASR.
+- Privacy/offline: no cloud inference/fallback, telemetry, implicit downloads, audio/transcript
+  persistence, or content logging. The service worker excludes API paths. Selection is session-only
+  (no `localStorage`).
+
 ### Android
 - Do not add Capacitor/APK blindly. Choose packaging/on-device runtime only after measurements. Until then
   state clearly that Android support is a responsive web UI (PWA shell) requiring a reachable local backend
-  and secure context for the microphone.
+  and secure context for the microphone. The selectable-ASR feature does not deliver an APK: standalone
+  APK/Capacitor packaging and on-device TinyASR WASM/native runtimes are separate future work requiring a
+  new ADR, license/runtime review, app-private model storage/consent UX, measurements, and device tests.
 
 ## 3. Architecture (as implemented)
 
@@ -79,14 +108,31 @@ speech translator MVP. Target flow:
   `demo/phrasebook.ts` mirrors backend demo phrases. `public/sw.js` caches same-origin shell assets in
   production only.
 - **Backend:** `linguatw/main.py` (`create_app`) wires CORS, errors and routes; `services/pipeline.py`
-  orchestrates audio → decode → silence gate → Whisper (`language="zh"`) → OpenCC `s2twp` → Marian →
-  response; `services/manager.py` checks cache and lazy-loads once; `services/engines.py` wraps
-  Transformers with `local_files_only`; `services/runtime.py` probes imports/device; `audio/wav.py`
-  validates/decodes WAV; `config.py` holds pinned settings and offline locks; `setup_models.py` is the sole
-  network command.
-- Contracts and ADRs: `docs/DEEPWIKI.md`, `docs/adr/0001`–`0005`.
+  orchestrates audio → decode → silence gate → selected ASR engine → OpenCC `s2twp` → Marian → response
+  with engine metadata; `services/asr.py` defines the `AsrEngine` protocol, engine descriptors, and the
+  stable-ID registry (`whisper-small` default, `tinyasr-zh-traditional` optional);
+  `services/manager.py` checks cache, resolves engine IDs, lazily loads and keeps at most one ASR engine
+  active with locking/switching; `services/engines.py` wraps Transformers Whisper/Marian with
+  `local_files_only` and the `TinyAsrEngine` adapter; `services/tinyasr_bridge.py` is the ctypes wrapper
+  around the explicitly built native C ABI bridge; `tinyasr_assets.py` pins/verifies/installs TinyASR
+  assets; `services/runtime.py` probes imports/device; `audio/wav.py` validates/decodes WAV; `config.py`
+  holds pinned settings (including TinyASR revision/assets/licence notice), offline locks, and validation
+  caps; `setup_models.py` is the sole network command (`--with-tinyasr` opt-in).
+- **Evaluation tooling:** `linguatw/evaluate.py` (stdlib-only offline runner),
+  `evaluation_metrics.py` (CER/WER/chrF/statistics), and `evaluation_report.py` implement
+  `docs/EVALUATION_PROTOCOL.md`; no engine is marked recommended until a consented Taiwan Mandarin
+  dataset run passes the protocol gates.
+- **Frontend:** `asr.ts` status helpers; `api/client.ts` sends `asr_model` and reads `/models/asr`;
+  `SettingsSheet.tsx` provides the speech-recognition model selector/status; `EntryCard.tsx` shows engine
+  metadata; Live/single flows propagate the selected engine; `public/sw.js` (`linguatw-shell-v4`)
+  bypasses backend API paths. Service worker and UI text distinguish the backend host from a phone client.
+- Contracts and ADRs: `docs/DEEPWIKI.md`, `docs/adr/0001`–`0007`, `THIRD_PARTY_NOTICES.md`.
 
 ## 4. Phase gates, acceptance criteria, and verified status
+
+> The phases below are the original MVP delivery gates (2026-12-20/21). The later selectable-ASR/TinyASR
+> feature has its own Phases 0–8 (2026-12-30/31) recorded in outline after §4 and in detail in
+> [`docs/TINYASR_INTEGRATION_PLAN.md`](TINYASR_INTEGRATION_PLAN.md).
 
 Status legend: **Done** (verified on build host, see `docs/EVALS.md`), **Not done** (clearly outstanding).
 
@@ -146,8 +192,59 @@ sessions, overlap/dedup (not implemented).
 test report, device matrix and offline checklist; known limitations; honest release notes/checklist.
 **Status: Done for prototype handoff (not for Android release).** README, RELEASE_NOTES,
 FIRST_RELEASE_CHECKLIST (only verified items checked), LICENSE, `.gitignore`, branding README/wordmark,
-docs suite. Android device matrix/APK items remain unchecked. No git repository exists on the build host;
-nothing was committed or tagged.
+docs suite. Android device matrix/APK items remain unchecked. At that original MVP handoff no git
+repository existed on the build host, so nothing was committed or tagged then (the current repository is
+under git with the feature work tracked in commits/status).
+
+### Selectable ASR / TinyASR feature phases (2026-12-30 to 2026-12-31)
+
+Detailed facts, measurements, and caveats live in `docs/TINYASR_INTEGRATION_PLAN.md` and
+`docs/EVALS.md` §10–§12; the phase table there is authoritative.
+
+- **Phase 0 — Audit/baseline/decision:** Done. ADR 0007 and integration plan record pinned upstream
+  TinyASR commit/model revisions, sizes/hashes, licenses, runtime options, and rejection of the
+  GPL-3.0-or-later PyPI binding.
+- **Phase 1 — ASR abstraction/registry/Whisper adapter:** Done. Whisper default parity preserved.
+- **Phase 2 — TinyASR bridge, explicit setup, real adapter:** Implemented and smoke-verified in Linux
+  (pinned Rust core/C ABI; checksum-verified `--with-tinyasr` assets; 10-clip Linux smoke with measured
+  CER/latency/RSS). The original Windows DLL had a Rust 1.101 `windows-gnu` TLS relocation fault; it is
+  fixed at build time by pinning `Dockerfile.windows` to Rust 1.100.1, and the backend loader validates
+  the PE table and repairs the known small TLS HIGHLOW entries of an existing DLL in memory before ABI
+  checks (unsupported executable relocations are rejected with a structured error; see `docs/EVALS.md`
+  §12.5). The existing allowed DLL now runs TinyASR on this Windows host; loading the newly built
+  unsigned 1.100.1 DLL here remains blocked by Smart App Control (`WinError 4551`).
+- **Phase 3 — `/audio asr_model` + `/models/asr`:** Done. Structured `422 unknown_asr_model`, structured
+  `503` for unready/unavailable selected engines, no fallback, response engine metadata, `/health`
+  compatibility, discovery never downloads/loads, OpenAPI documented.
+- **Phase 4 — Setup lifecycle/checksums/uninstall docs:** Done. Explicit opt-in, exact compressed size
+  and SHA-256 before decompression, 512 MiB decompressed cap, fixed filenames, atomic swap/rollback,
+  repeatable verification, TinyASR-only uninstall, no weights committed.
+- **Phase 5 — Frontend selector/status/metadata:** Done. Settings & Privacy selector/readiness states,
+  record-blocking with setup guidance, explicit "Use installed Whisper" with no automatic fallback,
+  session-only preference, result metadata, old-backend/malformed-catalog handling, Demo unchanged.
+- **Phase 6 — Taiwan Mandarin evaluation protocol + offline runner:** Done as tooling/tests. Protocol
+  `1.0` and stdlib-only runner with manifest/WAV validation, explicit selection/no auto-install,
+  CER/WER/chrF, condition/latency/stability aggregation, aggregate-only report. **No consented dataset
+  run yet; no engine is "recommended".**
+- **Phase 7 — Privacy/offline/security/Android-readiness audit:** Done (automated). URL/redirect
+  allowlist for TinyASR downloads, service-worker API-path exclusion, backend-host vs phone wording,
+  and deterministic no-network/missing-TinyASR/no-fallback/no-leak tests. Physical airplane-mode and
+  Android/phone-browser checks remain pending in `docs/EVALS.md` §11.3.
+- **Phase 8 — Documentation and release readiness:** Done. README, DEEPWIKI, this file, EVALS, ADRs,
+  integration plan, `RELEASE_NOTES.md`, `FIRST_RELEASE_CHECKLIST.md`, `.env.example` comments, OpenAPI
+  metadata, and `THIRD_PARTY_NOTICES.md` updated honestly; final checks recorded in `docs/EVALS.md` §12.
+  This is still a developer preview, not an Android/APK or production release.
+- **Windows TinyASR fix (2027-01-01):** Done. Diagnosed the `/audio` native access violation as 89
+  `IMAGE_REL_BASED_HIGHLOW` relocations on `.text` TLS displacements emitted by Rust 1.101-era
+  `windows-gnu` native TLS. Pinned `Dockerfile.windows` to `rust:1.100.1-bookworm` (0 such relocations),
+  added a PE relocation planner/repair in `tinyasr_bridge.py`: known small-value TLS HIGHLOW entries are
+  validated (image base + values), the loader's erroneous ASLR delta is undone in memory with
+  `VirtualProtect` protection restore before ABI checks, and unsupported executable relocations produce
+  a structured unavailable error (no crash/fallback). Verified real-Windows `GET /models/asr` ready state
+  and `POST /audio` with TinyASR selected (probe tone returns structured `422 no_speech`, engine loaded,
+  no 500) on this host after restart, and ran the 1.100.1 DLL under Wine. Direct load of the newly built
+  unsigned 1.100.1 DLL on this host remains blocked by Smart App Control (`WinError 4551`); backend
+  **264 tests** + Ruff clean.
 
 ## 5. Definition-of-done checklist (`AGENTS.md` §9)
 
@@ -161,12 +258,20 @@ nothing was committed or tagged.
 | No external inference/network in translation path | Verified at application level | Network capture, no external code paths, offline env locks |
 | History is local and clearable | Verified in unit tests/rendering; in-memory only | `App.test.tsx`, `docs/EVALS.md` |
 | Test report and known limitations exist | Verified | `docs/EVALS.md`, README, RELEASE_NOTES |
+| Selectable local ASR with Whisper default preserved | Verified by automated tests and mocked both-engine integration | `backend/tests/test_asr_api.py`, `test_tinyasr.py`, frontend selector/API tests, `docs/EVALS.md` §10–§12 |
+| TinyASR optional, explicit setup, no implicit download/fallback | Verified at application/test level; real Linux/Wine smoke and real-Windows TinyASR engine/API inference on this host (existing DLL via validated in-memory TLS-relocation repair) recorded; direct load of rebuilt Windows DLL on this host and physical-device checks pending | `docs/TINYASR_INTEGRATION_PLAN.md`, `docs/EVALS.md` §10–§12.5 |
+| Taiwan Mandarin evaluation protocol and runner | Tooling tested; consented dataset evaluation pending; no "recommended" engine | `docs/EVALUATION_PROTOCOL.md`, `docs/EVALS.md` §10.2 |
+| Third-party attribution notices | Added for this preview; legal review and complete transitive notices pending before redistribution | `THIRD_PARTY_NOTICES.md`, `docs/adr/0007-selectable-asr-engines.md` |
 
 ## 6. Out of scope / next phases
 
 - Text-to-speech playback of English (mentioned in long-term vision; not implemented).
 - Persistent history across reloads or accounts.
-- Streaming/continuous capture, VAD, overlap dedup.
-- Full benchmark harness and fine-tuning.
-- Capacitor/APK packaging, on-device runtime, device matrix and airplane-mode Android proof.
+- Word-by-word streaming/partial captions, overlap deduplication, background recording; Live (beta) is
+  near-live utterance-level only and flag-gated.
+- Real consented Taiwan Mandarin dataset evaluation, translation reference metrics/human review, and
+  fine-tuning.
+- Standalone Capacitor/APK packaging, on-device TinyASR WASM/native runtime, device matrix, and
+  airplane-mode Android proof; these need a separate ADR and measurements (ADR 0004/0007 scope).
 - TLS termination, authentication, multi-user hosting (API is a loopback/local service).
+- Legal review of third-party weights/binaries and redistribution (notices are recorded, review pending).

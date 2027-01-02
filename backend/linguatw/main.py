@@ -57,12 +57,13 @@ ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
 
 API_DESCRIPTION = (
     "Local-only FastAPI backend for LinguaTW. It performs selectable local Mandarin speech "
-    "recognition (Whisper Small by default; optional TinyASR) and Traditional Chinese -> "
-    "English translation on this machine. "
-    "No cloud inference, telemetry, or cloud fallback is implemented. "
+    "recognition (Whisper Small default ID `whisper-small`; optional `tinyasr-zh-traditional`) "
+    "and Traditional Chinese -> English translation on this machine. "
+    "No cloud inference, telemetry, or cloud fallback is implemented; an explicitly selected "
+    "unready/unknown ASR engine never falls back silently. "
     "Serving never downloads model weights: run `python -m linguatw.setup_models` once "
     "(add `--with-tinyasr` explicitly for TinyASR). "
-    "Engine metadata and readiness are at /models/asr. "
+    "Engine metadata, readiness, license and attribution are at /models/asr. "
     "Interactive docs UI is disabled so no CDN assets are loaded; the OpenAPI schema is at /openapi.json."
 )
 
@@ -155,7 +156,10 @@ def create_app(
 
     @app.get("/models/asr", response_model=AsrModelsResponse, tags=["system"])
     async def asr_models() -> AsrModelsResponse:
-        """List selectable local ASR engines and readiness from cache metadata only."""
+        """List selectable local ASR engines with metadata, license/attribution, and readiness.
+
+        Cache/runtime metadata only: never downloads weights and never loads an engine.
+        """
         return await run_in_threadpool(service.asr_models)
 
     @app.post("/demo", response_model=DemoResponse, tags=["demo"])
@@ -185,10 +189,21 @@ def create_app(
         sequence: Annotated[int | None, Form()] = None,
         asr_model: Annotated[
             str | None,
-            Form(description="Optional stable ASR engine ID; omitted or blank = whisper-small."),
+            Form(
+                description=(
+                    "Optional stable ASR engine ID from GET /models/asr: `whisper-small` "
+                    "(default when omitted/blank) or `tinyasr-zh-traditional`. Unknown IDs "
+                    "return 422 unknown_asr_model; known unready engines return structured "
+                    "503; the backend never silently switches engines."
+                )
+            ),
         ] = None,
     ) -> AudioResponse:
-        """Recognise Taiwan Mandarin speech and translate it to English, both locally."""
+        """Recognise Taiwan Mandarin speech and translate it to English, both locally.
+
+        Whisper is the default; an explicitly selected engine is honored without fallback,
+        and responses echo engine identity/runtime metadata.
+        """
         if (client_segment_id is None) != (sequence is None):
             await file.close()
             raise AppError(

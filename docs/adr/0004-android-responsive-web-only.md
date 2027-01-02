@@ -18,8 +18,10 @@ backend and would make "offline Android app" claims misleading.
    that runs in a current Android browser.
 2. Add PWA basics that are honest without overclaiming: `manifest.webmanifest`, locally generated icons,
    and a production-only service worker (`web/public/sw.js`) caching same-origin GET app-shell assets
-   (cache name `linguatw-shell-v2`). Navigation is network-first with cached-shell fallback. The worker
-   **never** intercepts cross-origin requests, including the backend API. Registration is skipped in dev.
+   (cache name `linguatw-shell-v2` at this decision; later hardened to `linguatw-shell-v4` with explicit
+   same-origin backend API-path bypass in ADR 0007/Phase 7). Navigation is network-first with cached-shell
+   fallback. The worker **never** intercepts cross-origin requests, including the backend API.
+   Registration is skipped in dev.
 3. Do **not** add Capacitor, a WebView shell, or an APK/AAB. Do not claim standalone Android or
    airplane-mode on-device translation.
 4. Document the known networking facts in README/UI:

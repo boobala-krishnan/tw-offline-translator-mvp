@@ -1,7 +1,7 @@
 # LinguaTW Evaluation & Verification Report
 
-Report date: 2026-12-20; Live (beta) verification addendum: 2026-12-21; Selectable ASR/TinyASR addendum:
-2026-12-31. All results below are from commands or runs actually executed on the build host (Windows x64,
+Report date: 2026-12-20; Live (beta) verification addendum: 2026-12-21; Selectable ASR/TinyASR addenda:
+2026-12-31 and 2027-01-01. All results below are from commands or runs actually executed on the build host (Windows x64,
 CPU-only inference, Python 3.12.16 in `backend/.venv`, Node v26.13.0, npm 11.20.0, headless Chrome 159).
 Nothing here is projected or invented; where a number is derived rather than freshly measured it is
 labelled as such. See `docs/AUDIT.md` for why the implementation was built from scratch. The repeatable
@@ -13,8 +13,10 @@ executed yet** (see §10).
 
 | Area | Status | Evidence |
 |---|---|---|
-| Backend automated tests | **Pass** | 2026-12-21 (Live Phase 1 added): 101 passed in 4.07 s; Ruff clean. Baseline 2026-12-20: 90 passed |
-| Frontend typecheck/lint/tests/build | **Pass** | 2026-12-21 (Live beta added): `tsc --noEmit`, ESLint clean; 128 tests / 9 files passed; production build succeeds. Baseline 2026-12-20: 46 tests / 5 files |
+| Backend automated tests | **Pass** | 2027-01-01 (Windows TinyASR relocation repair/guard): full suite **264 passed** in 10.17 s (`test_tinyasr.py` 24 passed in 4.72 s); Ruff clean. Earlier: 260 (Phase 7/8, 2026-12-31), 241 (Phase 6), 101 (Live beta), 90 baseline (2026-12-20) |
+| Frontend typecheck/lint/tests/build | **Pass** | 2026-12-31 (selectable ASR/Phase 7): `tsc --noEmit`, ESLint clean; **160 tests / 13 files** passed; production build succeeds. Earlier: 147 (Phase 5), 128 (Live beta), 46 baseline |
+| Selectable ASR / optional TinyASR | **Pass (automated + Linux/Wine smoke + real-Windows TinyASR API/engine via loader repair); real evaluation pending** | 264 backend + 160 frontend tests; real pinned TinyASR bridge/assets and 10-clip Linux smoke recorded in `TINYASR_INTEGRATION_PLAN.md`; Windows Rust 1.101 relocation crash root-caused and fixed by pinning Rust 1.100.1 + validated in-memory TLS-relocation repair/guard (§12.5); real-Windows `/models/asr` ready and `/audio` TinyASR probe passed after restart; no consented Taiwan Mandarin dataset run yet (§10–§12) |
+| Phase 7 privacy/offline/security audit | **Pass (automated); physical device/airplane-mode pending** | 19 backend privacy/offline/download-policy tests + 12 SW API-exclusion tests + 1 UI truthfulness/selection-no-install test; pending manual checklist in §11.3 |
 | Pinned model download + cache verification | **Pass** | `python -m linguatw.setup_models` exit 0; both `[ok]`; ~1.2 GiB cached |
 | Real local `/translate` and `/audio` on CPU | **Pass (2026-12-20)** | HTTP 200 with real weights; `opencc-s2twp` reported. 2026-12-21 re-run blocked by host policy (`import torch` blocked); see §9 |
 | Live (beta) automated VAD/capture/queue/App tests | **Pass** | 128 frontend tests (9 files) with mocked Web Audio/API; 101 backend tests; see §9 |
@@ -471,9 +473,295 @@ Phase 6 tooling result and its limits; the 2026-12-20 and 2026-12-21 sections ab
   within product limits, peak memory, cold load, or downstream translation quality under this protocol and
   are **not** Phase 6 results.
 - No engine is "recommended"; TinyASR remains optional and user-selected, Whisper remains the default.
-- Host-native Windows TinyASR loading remains blocked by the local Application Control policy
-  (`WinError 4551`); a real TinyASR evaluation run needs that policy-permitting host or the documented Linux
+- Loading the rebuilt Rust 1.100.1 Windows TinyASR DLL on this host remains blocked by the local
+  Application Control policy (`WinError 4551`); the inference root cause and loader repair/guard are
+  recorded in §12.5, and the existing allowed DLL now runs TinyASR on this host via validated in-memory
+  relocation repair.
+  A real TinyASR evaluation run needs a policy-permitting/signed Windows host or the documented Linux
   container setup.
 - The next evaluation step is for the user to supply a consented or properly licensed local Taiwan Mandarin
   dataset with a manifest following the protocol (or approve acquiring one), then run the runner against
   both engines on the same host and append the reports and gate assessment here.
+
+## 11. Selectable ASR Phase 7 — privacy, offline, security and Android-readiness audit (2026-12-31)
+
+Phase 7 is an audit and hardening pass over the Phase 0–6 code. It added no model downloads and executed no
+physical-device, OS airplane-mode, or real-microphone run. The 2026-12-20/21 and Phase 6 sections above
+remain historical records; this section records what was audited, changed, and still needs manual proof.
+
+### 11.1 Audit findings and hardening
+
+- **Serving network posture:** the FastAPI serving path (`main.py`, `services/manager.py`,
+  `services/engines.py`, `services/pipeline.py`, `services/asr.py`, `services/tinyasr_bridge.py`) has no
+  outbound HTTP client for inference. Whisper/Marian load with `local_files_only=True` under the
+  `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE`/`HF_DATASETS_OFFLINE` locks set by
+  `apply_offline_environment()`. `/health`, `/models/asr`, `/translate`, `/demo`, and unselected `/audio`
+  paths do not download or install weights; `/audio` lazily loads only the selected installed engine.
+  Missing/unavailable TinyASR returns structured `503` and never falls back to Whisper.
+  `LINGUATW_ALLOW_MODEL_DOWNLOAD=1` remains an explicit, non-default development opt-out.
+- **Setup consent and download verification:** `python -m linguatw.setup_models` is the only network
+  command; `--with-tinyasr` remains explicit opt-in (default setup still installs only Whisper + Marian).
+  TinyASR assets are pinned by revision with exact compressed byte size and SHA-256 checked **before**
+  gzip decompression, a 512 MiB decompressed-size cap, fixed installed filenames (no user-controlled
+  paths or archive extraction), temp staging + fsync + atomic swap, rollback, and repeat-run deep
+  verification/clean reinstall on corruption. Uninstall deletes only `<cache>/tinyasr/`.
+- **Download URL/redirect policy (fixed):** `tinyasr_assets._urlopen` previously followed arbitrary
+  redirects. Initial URLs and every redirect hop are now restricted to HTTPS on `huggingface.co` or
+  `*.huggingface.co` / `*.hf.co`, default port 443, with no URL credentials; redirects are capped at 10.
+  Initial pinned asset URLs are validated before opening, and every test network call is blocked/faked.
+- **Logs, errors, and input leakage:** serving logs method/path/status (uvicorn) and exception **type**
+  only for unexpected failures; error handlers return generic structured messages, validation errors do
+  not echo submitted values, and pipeline error messages omit audio/transcript content. No filesystem
+  cache paths are returned by `/health`, `/models/asr`, errors, or OpenAPI-discoverable payloads.
+  Frontend code has no telemetry/analytics/remote fonts/external scripts and contacts only the configured
+  API base URL.
+- **Service worker (fixed):** `web/public/sw.js` (`linguatw-shell-v4`) now bypasses same-origin backend
+  API paths (`/api`, `/audio`, `/translate`, `/health`, `/models`, `/demo`, `/openapi.json`) before any
+  cache-first handling, in addition to ignoring non-GET and cross-origin requests. This prevents API or
+  audio responses being cached if the web UI and backend share an origin (for example behind a reverse
+  proxy). Only static app-shell assets are precached/cached; the shell and Demo mode still work offline,
+  while Local backend mode still requires the reachable backend.
+- **Backend-host truthfulness in UI (fixed):** Settings & Privacy states that inference runs on the
+  backend host at the configured address — not on the phone unless the backend runs on the phone — and
+  that on a phone `127.0.0.1` points to the phone itself (use `adb reverse` or a reachable LAN address).
+  Live/single status and announcement copy now say "local backend" / "sent only to your local backend"
+  instead of ambiguous "locally" / "audio stays local". Choosing an engine in Settings only re-reads
+  `GET /models/asr`; it never requests an install/download.
+- **Dependencies, native binaries, compatibility, limits:** Python and Node dependencies remain pinned in
+  `backend/requirements*.txt` and `web/package-lock.json`; no prebuilt TinyASR binary or model weights are
+  committed. The bridge is built explicitly from the pinned upstream commit (see
+  `backend/native/tinyasr-bridge/README.md`) and never compiled/downloaded by serving. Existing WAV caps
+  (0.25–30 s, ≤10 MB, 16-bit PCM, channels/rate), ASR lock timeout `503 backend_busy`, live session
+  limits, and API contracts are unchanged. Native-binary licence notice/legal review remains Phase 8
+  documentation/legal work; loading the rebuilt Windows DLL is still blocked by this host's Application
+  Control policy (root cause and loader repair/guard recorded in §12.5; existing allowed DLL runs via
+  validated in-memory repair).
+
+### 11.2 Automated verification executed (2026-12-31)
+
+```text
+# backend/ (Python 3.12.16, .venv)
+.\.venv\Scripts\python.exe -m pytest -o addopts= -q   -> 260 passed in 10.19s
+.\.venv\Scripts\ruff.exe check .                       -> All checks passed!
+
+# web/ (Node v26.13.0)
+npm run typecheck                                      -> passed (tsc --noEmit)
+npm run lint                                           -> passed (eslint .)
+npm test -- --run                                      -> 13 files, 160 tests passed
+npm run build                                          -> succeeded (dist JS 300.18 kB / gzip 91.59 kB)
+```
+
+- **Backend:** 241 prior + 19 new deterministic tests in `backend/tests/test_privacy_offline.py`:
+  startup/discovery/`/audio` for both engines with `urllib.request.urlopen`,
+  `OpenerDirector.open`, `socket.create_connection`, Hugging Face `snapshot_download`, and the TinyASR
+  installer all blocked; missing TinyASR reports `not_installed`, returns `503 model_not_installed` with
+  the `--with-tinyasr` hint, makes no fetch/fallback/load; unhandled errors log only the exception type and
+  leak no message/path in response or log; TinyASR URL allowlist accepts only HTTPS Hugging Face/CDN hosts
+  and rejects HTTP/other hosts/lookalike suffixes/credentials/non-default ports; redirect handler blocks
+  off-policy hops and caps redirects; `_urlopen` rejects off-policy URLs before opening; oversized
+  decompressed assets fail the cap and clean up staging. Existing TinyASR setup consent/checksum/path/
+  offline-lock tests remain in `test_tinyasr.py`; existing log/privacy tests remain in `test_audio.py` and
+  `test_translate.py`.
+- **Frontend:** 147 prior + 13 new tests: 12 tests in `web/src/sw.test.ts` execute `public/sw.js` in a
+  Node VM and assert same-origin `/health`, `/models/asr`, `/audio`, `/translate`, `/demo`, `/api/...`,
+  `/openapi.json` are never intercepted or cached, cross-origin/non-GET requests are ignored, static
+  assets still cache-first work, and prefix boundaries (`/healthcheck.js`) are not over-matched; 1 new
+  `App.test.tsx` test asserts the backend-host/phone wording and that selecting an uninstalled TinyASR
+  engine only re-reads `GET /models/asr` with no install/upload calls.
+- **Not executed here:** no OS-level airplane-mode run, no real browser camera/microphone run, no
+  physical Android/phone-to-LAN test, no Windows-native TinyASR DLL load, no real-model integration run
+  for Phase 7, and no consented Taiwan Mandarin dataset evaluation (Phase 6 caveat remains). Prior
+  application-level offline evidence (dead outbound proxies, Linux `--network none` TinyASR smoke, PWA
+  offline shell/Demo) is recorded in the sections above; it is not an OS firewall proof.
+
+### 11.3 Manual verification checklist (pending — check only after running)
+
+- [ ] **Airplane mode after setup — both engines if installed:** with the device/network in airplane mode
+      (or OS firewall denying outbound traffic after setup), start the backend and confirm both
+      `whisper-small` and `tinyasr-zh-traditional` appear ready in `GET /models/asr`, and each completes a
+      real `/audio` request using its installed local files. If TinyASR's bridge is not installed on that
+      host, verify it reports `runtime_unavailable`/`not_installed` clearly instead.
+- [ ] **App startup with no internet:** open the PWA shell and start the backend with no internet; confirm
+      the UI loads, `/health` and `/models/asr` respond locally, and no download/install request occurs.
+- [ ] **Inference with no internet:** run Single clip and (if enabled) Live with both installed engines
+      while capturing traffic; confirm only the configured local backend is contacted, with no cloud
+      fallback or external request even when models fail.
+- [ ] **Missing TinyASR:** on a cache without TinyASR (or after deleting `<cache>/tinyasr/`), confirm
+      `/models/asr` reports it not installed, Settings disables recording for it, `/audio` returns
+      structured `503` with the setup hint, and no fetch/install or Whisper fallback happens.
+- [ ] **No audio/transcript telemetry or external API:** capture browser + backend traffic during a real
+      browser session; confirm only shell assets on the web origin and `/health`/`/models/asr`/`/audio`
+      on the configured backend (Demo makes zero requests), and inspect logs for absence of audio,
+      transcripts, translations, live IDs, request bodies, and credentials.
+- [ ] **No cloud fallback:** force missing/unavailable/failed-selected engines and confirm the API returns
+      structured errors and the UI offers only an explicit switch to installed Whisper; no silent switch.
+- [ ] **Service worker excludes API/audio responses:** with a production build (including a same-origin
+      reverse-proxy setup if used), inspect Cache Storage and the Network panel; confirm no `/health`,
+      `/models/asr`, `/audio`, `/translate`, `/demo`, `/api`, or `/openapi.json` response is cached. The
+      automated VM test covers the source behavior today.
+- [ ] **Model selection does not install:** in Settings, select an uninstalled TinyASR (or switch engines)
+      with the Network panel open; confirm only `GET /models/asr` is sent and no download/install request
+      starts unless the operator explicitly runs `python -m linguatw.setup_models --with-tinyasr`.
+- [ ] **Phone browser / reachable local backend:** on a physical phone, confirm `127.0.0.1` does not reach
+      the PC backend; use `adb reverse tcp:8000 tcp:8000` or a LAN address with an allowed CORS origin and
+      secure context/HTTPS for microphone capture; confirm UI copy states inference runs on the backend
+      host, not on the phone. Do not claim phone-local inference when the backend runs elsewhere.
+- [ ] **No APK/device claim:** confirm release/docs continue to say responsive web + PWA shell only; do
+      not mark Android/airplane-mode support complete from app-level tests alone.
+
+### 11.4 Android / on-device work explicitly out of scope for this feature
+
+This selectable-ASR feature still delivers **no standalone Android APK and no on-device inference**. The
+phone browser is a client for a separately running local backend. A standalone APK/Capacitor package, a
+browser WASM TinyASR runtime, or embedded native runtime requires separate future work: a new ADR and
+runtime/licence review, app-private model storage and first-run consent UX, offline-safe runtime
+dependencies, device latency/RAM/battery measurements, and airplane-mode verification on physical
+devices. Treat those as future phases, not part of Phase 7 or this release.
+
+## 12. Selectable ASR Phase 8 — documentation and release-readiness verification (2026-12-31)
+
+Phase 8 updated documentation, notices, release notes/checklist, configuration comments, and OpenAPI
+descriptions; it added no feature behavior, model download, or physical-device claim. Existing Phase 6
+and Phase 7 tests/evidence remain valid, and the final checks below were rerun after the Phase 8 edits.
+
+### 12.1 Final automated checks executed (2026-12-31)
+
+```text
+backend: .\.venv\Scripts\python.exe -m pytest -o addopts= -q   -> 260 passed in 5.34s
+backend: .\.venv\Scripts\ruff.exe check .                      -> All checks passed!
+web:     npm run typecheck                                     -> passed
+web:     npm run lint                                          -> passed
+web:     npm test -- --run                                     -> 13 files / 160 tests passed (7.02s)
+web:     npm run build                                         -> succeeded (tsc --noEmit && vite build;
+                                                                  index.html 0.97 kB, CSS 22.43 kB /
+                                                                  4.88 kB gzip, JS 300.18 kB / 91.59 kB gzip)
+```
+
+The OpenAPI schema test was extended (within the existing test) to assert that `/audio asr_model`
+documents both engine IDs and no silent fallback, the API description states no cloud inference, and
+`/models/asr` engine fields expose `license`, `attribution`, `source`, and `download_label`
+descriptions. Test count remained 260 backend / 160 frontend.
+
+### 12.2 Phase 8 documentation/attribution sweep
+
+- **README.md:** selectable ASR/optional TinyASR overview, architecture diagram, explicit selection/no
+  fallback, setup and uninstall, API field/discovery, sizes/licences, backend-host vs phone copy,
+  verification counts, separate future APK/WASM scope.
+- **docs/DEEPWIKI.md:** selectable ASR architecture/request lifecycle, registry/manager/pipeline/status,
+  TinyASR environment variables and setup safety, privacy/licence/notices, tests, and limitations.
+- **docs/DEVELOPMENT_IMPLEMENTATION.md:** exact backend/frontend/evaluation changes, feature phase
+  summary (Phases 0–8), updated definition-of-done evidence, and out-of-scope/future-work list.
+- **docs/adr/0007-selectable-asr-engines.md** and **docs/adr/README.md:** updated implementation/evidence
+  status, licence/notice reference, direct smoke/test outcomes, pending evaluation/Windows/device/legal
+  gates, and separate APK/WASM future work.
+- **docs/TINYASR_INTEGRATION_PLAN.md:** Phase 8 result, completed phase table, risks updated with
+  notice/legal-review status.
+- **RELEASE_NOTES.md** and **FIRST_RELEASE_CHECKLIST.md:** unreleased selectable-ASR feature summary,
+  exact verification counts, limitations, and a separate opt-in gate section where only evidenced items
+  are checked; real-dataset, physical airplane-mode/Android, loading the rebuilt Windows DLL on a
+  policy-permitting host, and legal review remain unchecked.
+- **THIRD_PARTY_NOTICES.md:** pinned model/repository revisions, Apache-2.0 / MIT / CC-BY-4.0 / CC BY 3.0
+  attribution, GPL-3.0-or-later PyPI binding exclusion, native-bridge notice obligations, and direct
+  dependency summary; complete transitive notices/legal review remain pending.
+- **OpenAPI metadata:** backend `API_DESCRIPTION`, `/audio asr_model` form description, `/models/asr`
+  route docstring, and `AsrEngineInfo` field descriptions clarify engine IDs, no-fallback behavior,
+  readiness-only discovery, and licence/attribution/size fields.
+- **backend/.env.example:** documents `LINGUATW_ASR_LOCK_TIMEOUT_S` alongside existing TinyASR config.
+
+### 12.3 Evaluation plan and remaining release gates
+
+The evaluation plan remains [`docs/EVALUATION_PROTOCOL.md`](EVALUATION_PROTOCOL.md) (protocol `1.0`):
+locally supplied consented/licensed Taiwan Mandarin WAVs + manifest, validated offline by
+`python -m linguatw.evaluate`, covering the required domain/accent/speed/noise/distance/content/
+code-switch/terms/length axes, with pilot/release-gate sample sizes and CER/WER/chrF/latency/RAM/stability
+aggregation. Reports always set `"recommendation": "none"` in code until the user/operator records a
+passing consented run and explicitly updates documentation.
+
+Still unverified after Phase 8 (do not claim otherwise):
+
+1. Real consented Taiwan Mandarin dataset run through the protocol for both engines; no engine is
+   "recommended".
+2. Physical OS airplane-mode-after-setup operation for both installed engines (application-level
+   no-network tests passed only).
+3. Physical Android browser / phone-to-LAN / `adb reverse` workflow and fresh real-browser network
+   capture.
+4. Loading the rebuilt Rust 1.100.1 Windows TinyASR DLL directly on a policy-permitting/signed machine
+   (this host blocks the newly built unsigned DLL with `WinError 4551`; the relocation root cause and
+   loader repair/guard are fixed/documented in §12.5, and the existing allowed DLL now runs real-Windows
+   TinyASR via validated in-memory relocation repair; Linux container + Wine smokes succeeded).
+5. Legal review and complete transitive notices before redistributing native binaries, images, weights,
+   or an app.
+6. Any standalone APK/Capacitor shell or on-device TinyASR WASM/native runtime (separate future work;
+   this feature delivers no APK).
+
+### 12.4 Manual-review fix — warm-up status honesty (2026-12-31)
+
+Manual review of the Settings & Privacy sheet showed a ready, not-yet-loaded TinyASR engine displaying a
+persistent `Loading` badge with the warm-up hint before any request had been made. Backend discovery
+correctly reported `state: ready, loaded: false`; the badge was only a frontend representation of the
+lazy warm-up hint, but it was misleading. The UI now keeps the `Ready` badge on ready engines while they
+await lazy warm-up and shows the warm-up hint separately; `Loading` is reserved for catalog reads and
+selection validation. No backend/API behavior changed, and the engine still loads on the first `/audio`
+request with no implicit download.
+
+Re-verified after the change: frontend `npm run typecheck`, `npm run lint`, `npm test -- --run` (13 files
+/ 160 tests passed), and `npm run build` all passed. The server log line `GET /v1/models 404` from a
+manual browser session is not generated by LinguaTW: the backend exposes only `/health`, `/models/asr`,
+`/translate`, `/audio`, and `/demo` (the model-discovery endpoint is `/models/asr`); that request likely
+came from another local client, browser extension, or probe.
+
+### 12.5 Windows TinyASR `/audio` 500 root cause, toolchain pin, and loader repair/guard (2027-01-01)
+
+Manual Windows-host testing of the optional TinyASR engine returned HTTP 500 from `POST /audio` with a
+native access violation (Whisper/default behavior unaffected). Diagnosis with a vectored-exception probe
+and PE inspection found the fault in the Windows DLL built with `nightly-2026-12-29` (Rust 1.101-era):
+at RVA `0xd3ca8` the TLS access `movzx eax, byte [rax+0x80]` saw `0x91070080` instead of `0x80` because
+Windows added the low ASLR base delta to a displacement that the linker had wrongly listed as an
+`IMAGE_REL_BASED_HIGHLOW` (type 3) relocation. The nightly DLL contained **89 type 3 relocations, all
+on TLS-offset fields inside `.text`** (`.reloc` entries for two such instructions were at RVA `0xd3ca4`
+and `0xd3cab`). This matches the Rust 1.101 `windows-gnu` native-TLS regression: type 3 relocations are
+invalid for 64-bit code displacements.
+
+- **Fix:** `backend/native/tinyasr-bridge/Dockerfile.windows` is pinned to `rust:1.100.1-bookworm`
+  (the last stable toolchain before native TLS on `windows-gnu`) with the Windows target cache kept.
+  The rebuilt DLL (`tinyasr_bridge.dll`, 1,262,592 bytes, SHA-256
+  `297D987C40BF679AB34867A695639A0C86143263782CD047F9574FAAD995185A`) has **0** type 3 relocations in
+  executable sections. Linux `Dockerfile` keeps `nightly-2026-12-29`; only the Windows target needs the
+  pin. `backend/native/tinyasr-bridge/README.md`, README, and the bridge build notes document this.
+- **Real-Windows functional proof:** loading the older allowed nightly DLL and subtracting the base
+  delta from all 89 type 3 relocation fields in memory (after `VirtualProtect`) made
+  `TinyAsrEngine.transcribe` return an empty transcript without crashing for empty audio, one sample,
+  digital silence, and a tone. This confirms the TinyASR engine itself works on Windows once the
+  relocations are valid, and that the 500 was the relocation corruption rather than a bad model/asset.
+- **Wine smoke of the 1.100.1 DLL:** a MinGW C loader under `linguatw-wine` reported `abi=1 upstream=10`,
+  loaded `zh.tzf` + `silero_vad.onnx`, and returned empty transcripts (without crashing) for empty
+  audio, one sample, and a 1 s tone; an unsupported language returned the expected structured error.
+  Both the fixed and nightly DLLs passed this Wine check (Wine does not reproduce the Windows loader
+  relocation fault).
+- **Loader repair and guard:** `backend/linguatw/services/tinyasr_bridge.py` now parses the Windows PE
+  relocation table on `win32` before loading. If executable sections contain type 3 HIGHLOW entries, it
+  requires a valid PE image base and all stored file values to be small TLS offsets (`<= 0xFFFF`); after
+  `ctypes.CDLL` and before any export/ABI call, it computes `delta = (actual_base - image_base) & 0xFFFFFFFF`
+  and for each listed `.text` field applies `(value - delta) & 0xFFFFFFFF` under
+  `VirtualProtect(PAGE_READWRITE)` then restores the original protection. Patched module bases are
+  tracked so clearing the bridge cache cannot double-subtract. Unsupported executable type 3 values
+  or unreadable PE image bases raise `TinyAsrBridgeError` (existing structured
+  `503 runtime_unavailable` path, no crash/no fallback). Four model-free unit tests in
+  `backend/tests/test_tinyasr.py` cover synthetic good/data-only/bad PE plans, non-TLS rejection,
+  plan plumbing through `load_tinyasr_bridge`, and repair-before-ABI ordering.
+- **Real-Windows API verification after the repair:** a second backend instance on port 8011 (fresh
+  process, default bridge path `backend/native/tinyasr-bridge/target/release/tinyasr_bridge.dll`) returned
+  TinyASR `installed=true`, `dependencies_available=true`, `loaded=false`, `ready=true`, `state=ready`
+  from `GET /models/asr`. `POST /audio` with `asr_model=tinyasr-zh-traditional` and the tone probe loaded
+  the engine (`loaded=true`) and returned structured `422 no_speech` instead of the earlier HTTP 500
+  access violation. This is the existing allowed nightly DLL running through the loader's validated
+  in-memory repair; a running backend must be restarted to pick up the updated loader code.
+- **Still blocked on this host:** Smart App Control blocks loading the newly built unsigned 1.100.1 DLL
+  (`OSError: [WinError 4551]`). Direct load of the *rebuilt fixed DLL* therefore still has not been
+  verified on this machine; that requires a policy-permitting or signed Windows host. The rebuilt 1.100.1
+  DLL is verified by PE inspection (0 bad relocations) and Wine smoke. Do not describe the rebuilt 1.100.1
+  DLL as directly loaded on this host.
+
+Verification after these changes: `test_tinyasr.py` **24 passed** in 4.72 s and backend full suite
+**264 passed** in 10.17 s, `ruff check .` clean (2027-01-01). No frontend files changed in this fix
+(frontend remains at 160 tests / 13 files with typecheck, lint, and build clean from the warm-up fix).

@@ -10,9 +10,10 @@ LinguaTW is a local-only Taiwan Mandarin (`zh-TW`) → English speech translator
 
 - `web/` — mobile-first React 19 + TypeScript (strict) + Vite 8 single-page app with a browser recorder,
   Demo mode, privacy copy, connection diagnostics, and a production-only service worker.
-- `backend/` — Python 3.12 FastAPI service that validates PCM WAV uploads, runs local Whisper ASR
-  (`openai/whisper-small`), normalises output to Traditional Chinese with OpenCC (`s2twp`), and translates
-  with local MarianMT (`agentlans/zhtw-en`).
+- `backend/` — Python 3.12 FastAPI service that validates PCM WAV uploads, routes through a selectable
+  local ASR engine registry (`whisper-small` default; optional `tinyasr-zh-traditional` via an explicitly
+  built C ABI bridge), normalises output to Traditional Chinese with OpenCC (`s2twp`), and translates with
+  local MarianMT (`agentlans/zhtw-en`).
 
 ```mermaid
 flowchart LR
@@ -23,13 +24,17 @@ flowchart LR
   end
   subgraph Backend["Local FastAPI backend (backend/)"]
     Client -->|"GET /health"| Health[Health / readiness]
-    Client -->|"POST /audio multipart file"| API[audio handler]
+    Client -->|"GET /models/asr"| Catalog[ASR registry metadata + cache/runtime probe]
+    Client -->|"POST /audio multipart file + optional asr_model"| API[audio handler]
     API --> WAV[stdlib WAV decode + validation]
     WAV --> Gate[digital-silence gate]
-    Gate --> ASR[Whisper small, language=zh]
+    Gate --> Registry{ASR engine registry: explicit ID}
+    Registry -->|default whisper-small| ASR[Whisper small, language=zh]
+    Registry -->|tinyasr-zh-traditional| Tiny[TinyASR native bridge + local .tzf/Silero VAD]
     ASR --> OpenCC[OpenCC s2twp]
+    Tiny --> OpenCC
     OpenCC --> MT[Marian zhtw-en]
-    MT --> Resp[transcript + translation JSON]
+    MT --> Resp[transcript + translation + engine metadata JSON]
   end
   Client -->|"POST /translate"| TL[Local translator]
   Client -->|"POST /demo (not used by UI)"| DemoEP[Demo phrasebook]
@@ -38,7 +43,9 @@ flowchart LR
 Key properties:
 
 - **No cloud inference or fallback.** The only code path that contacts the network is the explicit setup
-  command `python -m linguatw.setup_models`.
+  command `python -m linguatw.setup_models` (with `--with-tinyasr` as an explicit opt-in). `POST /audio`
+  never downloads engines and never silently switches to another ASR engine; missing/unready selection
+  returns structured `503`, and unknown IDs return `422 unknown_asr_model`.
 - **No telemetry/analytics/remote fonts.** All UI assets are local. FastAPI's Swagger/ReDoc pages are
   disabled; `/openapi.json` is served.
 - **No persistence of user content.** Audio is processed in memory; conversation cards live only in React
@@ -54,7 +61,7 @@ Key properties:
 ```text
 taiwan-offline-translator-mvp/
 ├── AGENTS.md, README.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md, LICENSE, .gitignore
-├── RELEASE_NOTES.md, FIRST_RELEASE_CHECKLIST.md
+├── RELEASE_NOTES.md, FIRST_RELEASE_CHECKLIST.md, THIRD_PARTY_NOTICES.md
 ├── assets/
 │   ├── branding/ (icon-1024, wordmark.svg, README.md)
 │   └── screenshots/ (concept art only — labelled in README)
@@ -65,6 +72,7 @@ taiwan-offline-translator-mvp/
 │   ├── requirements-dev.txt           # + pytest, httpx, ruff
 │   ├── pyproject.toml                 # pytest + ruff config
 │   ├── .env.example                   # documented backend settings
+│   ├── native/tinyasr-bridge/         # explicit-only pinned Rust C ABI bridge (no committed binary)
 │   ├── linguatw/
 │   │   ├── config.py                  # Settings, pinned models, CACHE_FILES, offline env
 │   │   ├── main.py                    # create_app: routes, CORS, error handlers
@@ -85,7 +93,7 @@ taiwan-offline-translator-mvp/
 │   │       ├── runtime.py             # import probe + device resolution
 │   │       ├── text.py                # OpenCC s2twp converter + fallback
 │   │       └── pipeline.py            # health, translate, process_audio
-│   └── tests/                         # 241 tests, no weights/PyTorch needed
+│   └── tests/                         # 264 tests, no weights/PyTorch needed
 └── web/
     ├── package.json, package-lock.json, tsconfig.json, vite.config.ts, eslint.config.js
     ├── index.html, .env.example
@@ -130,7 +138,9 @@ model cache directory and, when `allow_model_download` is false (default), sets 
 | `LINGUATW_MAX_AUDIO_BYTES` | `10485760` (10 MB) | Upload size cap. |
 | `LINGUATW_MIN_AUDIO_DURATION_S` / `LINGUATW_MAX_AUDIO_DURATION_S` | `0.25` / `30` | WAV duration bounds. |
 | `LINGUATW_ASR_LOCK_TIMEOUT_S` | `5.0` | Max seconds an `/audio` call waits for the single ASR lock before `503 backend_busy`. |
-| `LINGUATW_TARGET_SAMPLE_RATE` | `16000` | Resampled rate fed to Whisper. |
+| `LINGUATW_TINYASR_LIBRARY` | unset (auto-discover `backend/native/tinyasr-bridge/target/release/`) | Explicit path (file or directory) to a separately built TinyASR bridge library. Missing/unusable library reports `runtime_unavailable`; never built or downloaded while serving. |
+| `LINGUATW_TINYASR_THREADS` / `LINGUATW_TINYASR_BEAM` | `1` / `4` | TinyASR native inference threads and beam width. |
+| `LINGUATW_TARGET_SAMPLE_RATE` | `16000` | Resampled audio rate fed to the selected ASR engine. |
 
 Startup: `backend/app.py` configures logging, builds `create_app(Settings.from_env())`, and runs uvicorn.
 `.env` files are not auto-loaded by the backend; export variables in your shell or use the process
@@ -378,8 +388,13 @@ to `not_found`.
   to the resolved device, set to eval mode, and run under `torch.inference_mode()`. Marian uses
   `num_beams` from the model's generation config (fallback 4). ASR adapters serialise inference with a
   `threading.Lock` acquired with `asr_lock_timeout_s` (default 5 s) and raise `503 backend_busy` on
-  timeout; `LocalMarianTranslator.translate()` holds its own lock. The core API and 241 unit tests run
-  without PyTorch or model weights.
+  timeout; `LocalMarianTranslator.translate()` holds its own lock. The core API and 264 unit tests run
+  without PyTorch or model weights. On Windows, `tinyasr_bridge.py` parses the DLL's PE relocation table
+  before calling exports. For the known Rust 1.101 `windows-gnu` native-TLS regression (small TLS-offset
+  type 3 HIGHLOW entries in `.text`), it validates the image base and stored values and undoes Windows'
+  erroneous ASLR delta in memory before ABI checks, restoring page protection; unsupported executable
+  type 3 relocations return a structured unavailable error instead of crashing. A Rust 1.100.1 build
+  (`Dockerfile.windows`) has zero such relocations and needs no repair.
 - `ModelManager.list_asr_models()` (used by `GET /models/asr`) combines registry metadata with
   `_asr_status()` per engine (`installed` cache check, runtime probe, active `loaded` flag, state
   precedence) without constructing engines or touching the network.
@@ -393,7 +408,10 @@ to `not_found`.
 - TinyASR install lifecycle: downloads stream to a hidden `.staging-*` directory under `<cache>/tinyasr/`,
   enforce exact compressed size + SHA-256 before gzip decompression, hash/size-check decompressed files,
   fsync files, then swap the staged revision directory into place (an existing directory is moved to a
-  hidden backup and restored if the swap fails; backup removal is best-effort). Failures remove staging,
+  hidden backup and restored if the swap fails; backup removal is best-effort). Download URLs and every
+  redirect hop are restricted to HTTPS on `huggingface.co` / `*.huggingface.co` / `*.hf.co` (default
+  port 443, no credentials, max 10 redirects), and off-policy URLs are rejected before opening.
+  Failures remove staging,
   remove the `tinyasr/` parent only when it is empty, and never touch `hub/` or other cache entries.
   Repeated runs verify existing decompressed files with SHA-256 (`deep=True`) and skip downloads when
   valid; corrupt files trigger a clean reinstall. Output includes source URL, compressed size, SHA-256,
@@ -474,9 +492,11 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
   the translation model ready, and the selected ASR engine ready (from the catalog, or the default
   Whisper health fallback before the catalog loads and on older backends). Switching engines validates
   against a fresh `GET /models/asr` first: an unknown engine or failed validation leaves the previous
-  selection unchanged and shows an error; a known ready engine becomes selected and enters a `Loading`
-  warm-up state until the next `/audio` response reports that engine; a known not-ready engine can be
-  selected but keeps recording disabled. Recording sends `asr_model` only when a non-default engine is
+  selection unchanged and shows an error; a known ready engine becomes selected and shows a `Ready`
+  badge with a lazy warm-up hint (the model loads on the next `/audio` request) until a response reports
+  that engine; a known not-ready engine can be selected but keeps recording disabled. `Loading` is shown
+  only while the catalog is being read or a selection is being validated, not while a ready lazy-loaded
+  engine waits for its first request. Recording sends `asr_model` only when a non-default engine is
   selected. Failed `/audio` requests with `unknown_asr_model` also refresh readiness. Not-ready
   engines show setup guidance and an explicit `Use installed Whisper` action; there is no automatic
   fallback. A 404 from `/models/asr` marks the backend as older and shows a disabled default-Whisper row
@@ -574,21 +594,33 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
 - Icons in `web/public/icons/` were generated from `assets/branding/linguatw-icon-1024.png` (Pillow):
   `icon-192.png`, `icon-512.png`, `maskable-512.png` (maskable safe area), `apple-touch-icon.png` (180 px,
   opaque).
-- `public/sw.js` (cache `linguatw-shell-v2`): on install precaches manifest/icons, fetches `/index.html`
+- `public/sw.js` (cache `linguatw-shell-v4`): on install precaches manifest/icons, fetches `/index.html`
   and the hashed JS/CSS assets it references, stores `/` and `/index.html`; on activate deletes older
-  caches and claims clients. Fetch handler: ignores non-GET and any request whose origin differs from the
-  worker origin (so the backend API is never intercepted/cached); navigations are network-first with
-  cached `/index.html`/`/` fallback; other same-origin GETs are cache-first then network with caching of
+  caches and claims clients. Fetch handler: ignores non-GET, any request whose origin differs from the
+  worker origin, and same-origin backend API paths (`/api`, `/audio`, `/translate`, `/health`, `/models`,
+  `/demo`, `/openapi.json`) before any cache lookup — so API/audio responses are never intercepted or
+  cached, even behind a same-origin reverse proxy; navigations are network-first with cached
+  `/index.html`/`/` fallback; other same-origin GETs are cache-first then network with caching of
   successful basic responses.
 - `main.tsx` registers `/sw.js` only in production (`import.meta.env.PROD`) on `load`; dev server stays
   uncached. The shell and Demo mode work offline; Local backend mode still needs the reachable backend.
 
 ## 5. Privacy, security, and offline posture
 
-- **Network egress at runtime:** none from the app itself. The service worker only handles same-origin
-  requests; the only API host contacted is the configured `VITE_LINGUATW_API_BASE_URL` (default loopback).
-  Model weights are never downloaded during serving unless the operator explicitly sets
-  `LINGUATW_ALLOW_MODEL_DOWNLOAD=true`.
+- **Network egress at runtime:** none from the app itself. The service worker handles only static
+  same-origin requests and explicitly bypasses same-origin backend API paths; the only API host contacted
+  is the configured `VITE_LINGUATW_API_BASE_URL` (default loopback). Model weights are never downloaded
+  during serving unless the operator explicitly sets `LINGUATW_ALLOW_MODEL_DOWNLOAD=true`. Whisper/Marian
+  load with `local_files_only=True` under the `HF_*_OFFLINE` locks; TinyASR loads only local cache files
+  through the pinned native bridge, and missing/unavailable TinyASR returns structured 503 (never
+  Whisper fallback).
+- **Backend host vs phone:** inference runs on the machine at the configured API base URL, not on the
+  phone unless the backend runs on the phone. Settings & Privacy and Live/single status copy state this;
+  on a phone `127.0.0.1` is the phone itself (`adb reverse` or a reachable LAN/HTTPS address is needed).
+- **Setup download safety:** TinyASR asset URLs and redirect hops are restricted to HTTPS
+  `huggingface.co` / `*.huggingface.co` / `*.hf.co` (default port, no credentials, max 10 redirects);
+  exact compressed size + SHA-256 are verified before decompression, with a 512 MiB decompressed cap,
+  fixed installed filenames and atomic staging/rollback. No user-controlled archive extraction/paths.
 - **Logging:** backend logs method/path/status via uvicorn and exception types for unexpected failures;
   no audio, transcripts, translations, request bodies, headers or live segment IDs are logged. Frontend has
   no logging or telemetry calls. Error responses avoid echoing user input.
@@ -600,14 +632,20 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
 - **CORS:** explicit allowlist, no credentials, limited methods/headers. LAN/phone origins must be added
   deliberately by the operator.
 - **Setup disclosure:** README, privacy card, health `setup_command`/`download_allowed` flag and
-  connection panel disclose that setup downloads ~1.2 GiB of weights from Hugging Face.
+  connection panel disclose that setup downloads ~1.2 GiB of weights from Hugging Face; `--with-tinyasr`
+  is explicit opt-in (~37.4 MiB compressed) and the default setup/engine selection never downloads TinyASR.
+- **Notices and licenses:** `THIRD_PARTY_NOTICES.md` records the pinned model/repository revisions,
+  Apache-2.0 / MIT / CC-BY-4.0 / CC BY 3.0 attribution, the GPL-3.0-or-later PyPI `tinyasr` package
+  exclusion, native-bridge notice obligations, and direct runtime dependency licenses. No weights,
+  prebuilt bridge libraries, or APKs are committed or bundled. Full transitive notices and legal review
+  are still pending before any redistribution.
 - **Not covered:** legal review of third-party licenses, multi-user/hostile-network hardening, TLS
   termination, authentication (the API is a loopback/local-network service), rate limiting, or protection
   against a compromised local machine.
 
 ## 6. Testing strategy
 
-- **Backend (`backend/tests/`, 241 tests):** runs without weights or PyTorch. `FakeManager`/fake engines
+- **Backend (`backend/tests/`, 264 tests):** runs without weights or PyTorch. `FakeManager`/fake engines
   verify `/health` state precedence, lazy load-once behavior, model cache checks with monkeypatched cache
   helpers, offline environment flags (including `HF_DATASETS_OFFLINE`), explicit TinyASR setup opt-in,
   cache-path error reporting, checksum/atomic-swap/rollback/cleanup/repeatability/uninstall-isolation
@@ -623,8 +661,11 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
   manifest/WAV validation, multipart `asr_model` encoding, HTTP/transport error mapping, engine
   selection/skip/no-auto-install rules, condition/latency/stability aggregation, failure/abort/timeout and
   echo-mismatch handling, RSS parsing/sampling, Markdown rendering, report privacy (no transcripts/paths),
-  and CLI exit codes/output using fake transports and synthetic WAVs. See `docs/EVALS.md`.
-- **Frontend (`web/src/**/*.test.*`, 12 files / 147 tests):** Vitest + jsdom + Testing Library covering WAV
+  and CLI exit codes/output using fake transports and synthetic WAVs. Phase 7 adds 19 deterministic
+  privacy/offline tests (`test_privacy_offline.py`) for blocked-network startup/discovery/both-engine
+  serving, missing TinyASR no-fetch/no-fallback 503, log/response leak checks, TinyASR URL/redirect policy,
+  pre-open rejection and decompressed-size-cap cleanup. See `docs/EVALS.md`.
+- **Frontend (`web/src/**/*.test.*`, 13 files / 160 tests):** Vitest + jsdom + Testing Library covering WAV
   encode/resample and recorder guards; VAD boundaries, pre-roll, soft/hard caps and stop flush/discard;
   live capture startup ordering, worklet frames, 48 kHz→16 kHz resampling, mic end, cancel and cleanup
   with mocked Web Audio; segment queue ordering, retry rules, skips, overflow, limits, abort, drain and
@@ -636,10 +677,13 @@ the `Live (beta)` local sub-mode, default `false`). Vite embeds both at build/de
   loading/error/retry, engine metadata and statuses, validated switching and warm-up, `asr_model`
   single-clip/live requests, EntryCard engine metadata, not-ready/Unavailable/runtime errors, explicit
   `Use installed Whisper` with no auto fallback, invalid/failed validation preserving selection, old
-  backend without `/models/asr`, unknown ASR error refresh, canned Demo never claiming TinyASR) and Live
+  backend without `/models/asr`, unknown ASR error refresh, canned Demo never claiming TinyASR),
+  Phase 7 backend-host/phone wording and selection-no-install behavior, and Live
   flows (flag off by default, ordered numbering across skips, cold-start notice, Stop/Cancel, overflow,
   backend loss, 60/10-minute limits, visibility banner, mic end, mode/sub-mode switch, unmount, retries,
-  validation errors, selected TinyASR engine propagation).
+  validation errors, selected TinyASR engine propagation). `sw.test.ts` executes `public/sw.js` in a
+  Node VM to assert same-origin API/audio paths are not intercepted or cached while static assets remain
+  cache-first.
 - **Real-model smoke (manual/scripted, outside automated tests):** see `docs/EVALS.md` for the executed
   commands, 20-clip CER smoke run, dead-proxy offline serving test, HTTP curl checks, headless-Chrome
   browser/Demo/offline-shell tests and network capture. These require the downloaded weights and are not
@@ -658,7 +702,9 @@ uv pip install --python .venv\Scripts\python.exe -r requirements-dev.txt
 uv pip install --python .venv\Scripts\python.exe -r requirements-models.txt
 # 2. One-time weight download + verification (only network step; ~1.2 GiB)
 .\.venv\Scripts\python.exe -m linguatw.setup_models
-# Optional explicit TinyASR assets (~37.4 MiB compressed; not included by default):
+# Optional explicit TinyASR assets (~37.4 MiB compressed; not included by default).
+# TinyASR also needs the separately built native bridge from backend/native/tinyasr-bridge/README.md;
+# serving never builds or downloads that library:
 # .\.venv\Scripts\python.exe -m linguatw.setup_models --with-tinyasr
 # Uninstall TinyASR only (leaves hub/ Whisper/Marian files and native bridge untouched):
 # Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\linguatw\models\tinyasr"
@@ -688,14 +734,20 @@ blocking PyTorch DLLs. Do not bind-mount the Windows cache directly: 9p `mmap` m
 slower (14 s vs 2.8 s warm for a 5 s clip). See README for the volume-populated setup command when the
 cache is empty and for measured timings.
 
-Phone/LAN testing: see ADR 0004 and README. A phone cannot use the PC's `127.0.0.1`; microphone capture
-needs HTTPS or localhost (e.g. `adb reverse`); CORS origins must include the web origin the phone uses;
-backend must bind an address the phone can reach (`LINGUATW_HOST=0.0.0.0` on trusted LAN only).
+Phone/LAN testing: see ADR 0004 and README. The phone browser is a client only — inference runs on the
+backend host at the configured API URL, not on the phone unless the backend runs on the phone. A phone
+cannot use the PC's `127.0.0.1`; microphone capture needs HTTPS or localhost (e.g. `adb reverse`); CORS
+origins must include the web origin the phone uses; backend must bind an address the phone can reach
+(`LINGUATW_HOST=0.0.0.0` on trusted LAN only). Physical-phone/airplane-mode verification is still pending
+(see `docs/EVALS.md` §11.3).
 
 ## 8. Known limitations and roadmap
 
 - **Not an Android app.** No Capacitor shell, APK/AAB, on-device inference runtime, airplane-mode
-  translation, or device benchmarks. Responsive web UI + PWA shell only.
+  translation, or device benchmarks. Responsive web UI + PWA shell only. Selectable ASR and Phase 7–8
+  hardening do not change this: a standalone APK or on-device WASM/native runtime is separate future work
+  needing its own ADR, licence/runtime review, app-private model storage, measurements and device
+  verification.
 - **Quality unproven.** The 20-clip Whisper and 10-clip TinyASR smokes are not representative benchmarks;
   the Phase 6 protocol and offline runner are implemented and tested, but no consented Taiwan Mandarin
   dataset has been run through them yet, so selectable-ASR accuracy, latency, RAM, and downstream

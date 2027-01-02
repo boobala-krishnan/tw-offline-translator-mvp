@@ -494,6 +494,11 @@ def test_openapi_documents_asr_selection_and_discovery(
     form_schema = schema["components"]["schemas"][form_name]
     assert "asr_model" in form_schema["properties"]
     assert "asr_model" not in form_schema.get("required", [])
+    form_description = form_schema["properties"]["asr_model"]["description"]
+    assert "whisper-small" in form_description
+    assert "tinyasr-zh-traditional" in form_description
+    assert "never silently" in form_description
+    assert "No cloud inference" in schema["info"]["description"]
 
     response_ref = audio_path["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
     response_name = response_ref.rsplit("/", 1)[-1]
@@ -504,8 +509,12 @@ def test_openapi_documents_asr_selection_and_discovery(
         "schema"
     ]["$ref"]
     models_name = models_ref.rsplit("/", 1)[-1]
-    models_props = schema["components"]["schemas"][models_name]["properties"]
-    assert {"default", "engines"} <= set(models_props)
+    models_schema = schema["components"]["schemas"][models_name]
+    assert {"default", "engines"} <= set(models_schema["properties"])
+    engine_ref = models_schema["properties"]["engines"]["items"]["$ref"]
+    engine_schema = schema["components"]["schemas"][engine_ref.rsplit("/", 1)[-1]]
+    for field in ("license", "attribution", "source", "download_label"):
+        assert engine_schema["properties"][field].get("description")
 
 
 @pytest.mark.parametrize("submitted", ["../x", "Upper", "a" * 65, "with space"])

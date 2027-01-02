@@ -1,7 +1,7 @@
 # ADR 0007 — Selectable local ASR engines with optional TinyASR
 
-- Status: Accepted (TinyASR adapter phase-gated on native build toolchain and explicit asset download; real-model verification pending)
-- Date: 2026-12-30
+- Status: Accepted and implemented through Phase 8 plus the Windows TinyASR relocation fix (Whisper default; optional TinyASR pinned native bridge smoke-verified in Linux/Wine and on this Windows host via validated in-memory TLS-relocation repair of the existing DLL; direct load of the rebuilt Windows DLL on this host and consented Taiwan Mandarin evaluation still pending; no engine marked "recommended")
+- Date: 2026-12-30 (implementation and release-readiness evidence updated 2026-12-31)
 
 ## Context
 
@@ -83,7 +83,7 @@ and honest readiness/error states in Settings & Privacy and in result cards.
    independently. Discovery/health never force a load. Swift/atomic switching protects against
    double-load and concurrent-request corruption; inference failures leave a usable, retryable state.
 6. **Explicit opt-in setup only.** `python -m linguatw.setup_models` keeps its current default scope
-   (Whisper + Marian). TinyASR assets are fetched only with an explicit flag (planned `--with-tinyasr`).
+   (Whisper + Marian). TinyASR assets are fetched only with the explicit `--with-tinyasr` flag.
    That path downloads the two pinned HF files at commit `0b8ad96c…`, verifies exact byte sizes and
    SHA-256 (`533cd1cc…` for `zh.tzf.gz`, `4f4fd094…` for `silero_vad.onnx.gz`), decompresses to the
    `tinyasr` subdirectory of the configured cache using temporary files and atomic rename, reports
@@ -108,7 +108,9 @@ and honest readiness/error states in Settings & Privacy and in result cards.
   (plus MIT Silero VAD and CC BY 3.0 YODAS v3 attribution). LinguaTW does not redistribute weights; the
   user explicitly downloads them. A native bridge library built from the pinned source may be
   distributed with the backend image provided the Apache-2.0 licence/NOTICE, Silero MIT notice and
-  upstream attribution are included; add a third-party notices file before any image/release ships it.
+  upstream attribution are included; `THIRD_PARTY_NOTICES.md` records these obligations and the
+  direct-dependency summary, and complete transitive notices must be generated before any image/release
+  ships a compiled binary.
 - **Do not use** the PyPI `tinyasr` 0.2.0 package or any pre-2026-12-29 upstream snapshot: those are
   GPL-3.0-or-later and incompatible with this decision.
 - **Legal review flag:** the upstream relicense from GPL-3.0-or-later (with an app-store exception) to
@@ -130,11 +132,43 @@ and honest readiness/error states in Settings & Privacy and in result cards.
   downloaded and checksum-verified the zh pack + VAD; the actual backend adapter in a Linux container
   transcribed 10 CC0 Taiwan Mandarin Common Voice clips with measured cold load, latency/RTF, and
   peak RSS (see `docs/TINYASR_INTEGRATION_PLAN.md`). The host's Application Control policy blocked
-  loading the Windows DLL (`WinError 4551`), so Windows native loading is still unverified.
+  loading the original Windows DLL (`WinError 4551`); later diagnosis found that the nightly build also
+  carried 89 Rust 1.101 `windows-gnu` native-TLS HIGHLOW relocations in `.text` that caused a Windows
+  access violation. `Dockerfile.windows` is now pinned to Rust 1.100.1 (0 such relocations), and the
+  backend loader validates/repairs the known small-value TLS HIGHLOW entries of an existing DLL in
+  memory before ABI checks (unsupported executable relocations are rejected with a structured error);
+  real-Windows `GET /models/asr` ready and `POST /audio` with TinyASR selected pass on this host with
+  the repaired DLL; the rebuilt 1.100.1 DLL passed Wine smoke. Direct load of the newly built unsigned
+  DLL on this host remains blocked by Smart App Control (`WinError 4551`), so that specific load is
+  still unverified (see `docs/EVALS.md` §12.5).
+- Phases 3–5 (2026-12-30/31): explicit `/audio asr_model` selection + `/models/asr` discovery, setup
+  lifecycle/checksum/uninstall hardening, and the Settings selector/status/metadata/no-fallback UI
+  landed with backend/frontend tests.
+- Phase 6 (2026-12-31): evaluation protocol `1.0` and stdlib-only offline runner with deterministic
+  tests landed; no consented Taiwan Mandarin dataset has been run through it, and reports always carry
+  `"recommendation": "none"`.
+- Phase 7 (2026-12-31): privacy/offline/security audit hardened TinyASR URL/redirect policy, service
+  worker API-path exclusion, and backend-host/phone wording; deterministic no-network/missing-engine/
+  no-fallback/no-leak tests added. Automatic checks: backend `260 passed` at that phase (now 264) + Ruff clean; frontend `160
+  passed` across 13 files + typecheck/lint/build clean. Physical airplane-mode/Android checks pending.
+- Phase 8 (2026-12-31): documentation and release-readiness sweep updated README, DEEPWIKI,
+  DEVELOPMENT_IMPLEMENTATION, EVALS, this ADR/index, integration plan, release notes, first-release
+  checklist, `.env.example`, OpenAPI descriptions, and `THIRD_PARTY_NOTICES.md`; full checks rerun and
+  recorded in `docs/EVALS.md` §12.
+- Windows TinyASR fix (2027-01-01): pinned `Dockerfile.windows` to Rust 1.100.1 to eliminate the
+  Rust 1.101 `windows-gnu` native-TLS type 3 HIGHLOW relocations in `.text` (89 in the nightly DLL, 0 in
+  the rebuilt DLL), added a PE relocation planner/repair in `tinyasr_bridge.py` that validates small
+  TLS-offset HIGHLOW values and undoes the loader's erroneous ASLR delta in memory before ABI checks
+  (unsupported executable relocations return a structured error) (backend **264 passed** + Ruff clean),
+  verified real-Windows TinyASR engine and HTTP `/models/asr` + `/audio` flow on this host with the
+  repaired existing DLL and the rebuilt DLL under Wine; direct load of the rebuilt DLL on this host
+  remains blocked by Smart App Control (`WinError 4551`). See `docs/EVALS.md` §12.5.
 - **Still not verified:** broad Taiwan Mandarin accuracy across accents/noise/code-switching and
-  microphone conditions (Phase 6), and real Windows-host loading. While uninstalled or without a
-  usable bridge, TinyASR must report `runtime_unavailable`/`not_installed`; the UI must not present it
-  as ready or recommended before the evaluation gate.
+  microphone conditions (Phase 6 real-dataset run), loading the rebuilt Windows TinyASR DLL on a
+  policy-permitting host, physical airplane-mode operation for both engines, physical Android/phone-browser networking, and legal review
+  of third-party redistribution. While uninstalled or without a usable bridge, TinyASR must report
+  `runtime_unavailable`/`not_installed`; the UI must not present it as ready or recommended before the
+  evaluation gate.
 
 ## Consequences
 
@@ -146,6 +180,9 @@ and honest readiness/error states in Settings & Privacy and in result cards.
   reports unavailable there until built.
 - Switching engines unloads the previous ASR model (slower first request after a switch, lower RAM).
 - Evaluation of Taiwan Mandarin accuracy/performance remains a separate gate (see
-  `docs/TINYASR_INTEGRATION_PLAN.md`); no "recommended" badge is shown before that gate passes.
-- A future standalone Android/browser path via TinyASR WASM requires a new ADR and does not follow
-  automatically from this one.
+  `docs/EVALUATION_PROTOCOL.md` and `docs/TINYASR_INTEGRATION_PLAN.md`); no "recommended" badge is shown
+  before that gate passes.
+- A future standalone Android/browser path via TinyASR WASM/native runtime or an APK requires a new ADR
+  and does not follow automatically from this one; Phase 8 documentation does not deliver an APK.
+- Third-party licence obligations are summarized in `THIRD_PARTY_NOTICES.md`; legal review before
+  redistributing binaries/weights remains a release gate.

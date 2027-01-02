@@ -5,9 +5,9 @@
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/) [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Offline-first](https://img.shields.io/badge/offline--first-hard_requirement-critical.svg)](#privacy-and-offline-behavior) [![Live (beta)](https://img.shields.io/badge/live_beta-flag_off_by_default-orange.svg)](#modes)
 
-> Mobile-first, offline translator for Taiwanese Mandarin speech (`zh-TW`, Traditional Chinese) to English — browser capture in, local Whisper + OpenCC + Marian translation out, paired transcript cards on screen. No cloud inference, no analytics, no silent online fallback.
+> Mobile-first, offline translator for Taiwanese Mandarin speech (`zh-TW`, Traditional Chinese) to English — browser capture in, local Whisper (or optionally TinyASR) + OpenCC + Marian translation out, paired transcript cards on screen. No cloud inference, no analytics, no silent online fallback.
 
-**Status: MVP prototype / developer preview.** The responsive web UI and local FastAPI backend work on a desktop host. **Android support is a mobile-first responsive web UI (with a PWA app shell) only — not a standalone APK, and on-device/airplane-mode Android translation is not implemented or validated.** **Live (beta)** utterance-level translation is implemented behind the build-time flag `VITE_LINGUATW_LIVE_MODE` (off by default); the latency gate and real-microphone verification are still pending, so Single clip remains the default. See [Verified vs. not verified](#verified-vs-not-verified) before relying on anything here.
+**Status: MVP prototype / developer preview.** The responsive web UI and local FastAPI backend work on a desktop host. **Android support is a mobile-first responsive web UI (with a PWA app shell) only — not a standalone APK, and on-device/airplane-mode Android translation is not implemented or validated.** **Whisper Small remains the default ASR engine**; optional **TinyASR** is explicitly selectable in Settings & Privacy when its native bridge and assets are installed, with no automatic fallback or implicit download. **Live (beta)** utterance-level translation is implemented behind the build-time flag `VITE_LINGUATW_LIVE_MODE` (off by default); the latency gate and real-microphone verification are still pending, so Single clip remains the default. See [Verified vs. not verified](#verified-vs-not-verified) before relying on anything here.
 
 ---
 
@@ -47,9 +47,9 @@ This project is not a cloud translation app with an offline label. It is a **loc
 
 ### Core capabilities
 
-- **Local backend speech pipeline** — `POST /audio` accepts one 16 kHz mono/stereo 16-bit PCM WAV clip (0.25–30 s, ≤ 10 MB), transcribes it with local `openai/whisper-small` (`language="zh"`), normalises output to Traditional Chinese with local OpenCC (`s2twp`), and translates to English with local `agentlans/zhtw-en`
+- **Local backend speech pipeline** — `POST /audio` accepts one 16 kHz mono/stereo 16-bit PCM WAV clip (0.25–30 s, ≤ 10 MB), transcribes it with local `openai/whisper-small` (`language="zh"`) or an explicitly selected `tinyasr-zh-traditional` (when installed), normalises output to Traditional Chinese with local OpenCC (`s2twp`), and translates to English with local `agentlans/zhtw-en`. Omitted/blank `asr_model` means Whisper; unknown IDs return `422 unknown_asr_model`; known-but-unready engines return structured `503`; the backend never silently switches engines
 - **Text translation** — `POST /translate` translates Traditional Chinese text with the same local translation model (no ASR)
-- **Explicit offline setup** — `python -m linguatw.setup_models` is the only command that downloads model weights (pinned revisions, ~1.2 GiB); serving is offline-locked by default and never downloads weights during requests
+- **Explicit offline setup** — `python -m linguatw.setup_models` is the only command that downloads model weights (pinned revisions, ~1.2 GiB); serving is offline-locked by default and never downloads weights during requests. TinyASR assets (~37.4 MiB compressed) are opt-in via `--with-tinyasr` only, and engine selection never downloads or installs anything
 - **Mobile-first web UI** — `100dvh` app shell with compact `TopBar` (tappable backend status pill, Clear, Settings), conditional `StatusBanner` (Demo strip, background-stop, warmup, queue backlog, fatal error), sticky thumb-zone bottom dock (`Single clip` max 12 s / `Live (beta)`), compact bilingual `#N` cards with `ZH` / `EN` / pair copy, repetition-loop clamp (`detectRepetition()`), collapsible `Details` row (including ASR engine metadata), newest-at-bottom default with smart auto-scroll (`New translation` pill), and a `Settings & Privacy` bottom sheet (speech recognition model selector with local engine metadata/status and explicit installed-Whisper action, light/dark/system appearance, card order, inference timings, backend status). History and model preference stay in memory only
 - **Live (beta, opt-in)** — browser-side 20 ms-frame VAD groups speech into utterances and uploads one 16 kHz WAV segment at a time to `/audio` (details in [Modes](#modes)); near-live utterance translation, **not word-by-word streaming**
 - **Demo mode** — 8 hand-written canned phrases that work with the backend and network down, always labelled as not produced by a model
@@ -94,9 +94,13 @@ flowchart LR
   end
   subgraph Backend["backend/ (FastAPI, local only)"]
     Client -->|"GET /health"| H[Readiness]
-    Client -->|"POST /audio multipart WAV<br/>optional paired client_segment_id + sequence"| A["WAV validation + decode<br/>silence gate"]
-    A --> W[Whisper small, language zh]
+    Client -->|"GET /models/asr"| M["ASR registry metadata + readiness<br/>cache/runtime probe only"]
+    Client -->|"POST /audio multipart WAV<br/>optional asr_model + paired live fields"| A["WAV validation + decode<br/>silence gate"]
+    A --> R{"ASR registry<br/>explicit engine ID"}
+    R -->|default / whisper-small| W[Whisper small, language zh]
+    R -->|tinyasr-zh-traditional| X["TinyASR local native bridge<br/>local .tzf + Silero VAD"]
     W --> O["OpenCC s2twp to Traditional zh-TW<br/>identity fallback if unavailable"]
+    X --> O
     O --> T[Marian agentlans/zhtw-en]
   end
   Client -.->|"POST /translate, typed client only"| T
@@ -112,6 +116,7 @@ Single clip: one recording = one WAV upload = one response. Live (beta): each de
 3. **Honesty in UI and API** — demo output is labelled canned, Traditional conversion is reported only when OpenCC actually ran, and errors use one structured contract ([ADR 0003](docs/adr/0003-zh-tw-normalization.md), [ADR 0005](docs/adr/0005-honest-demo-and-health.md))
 4. **Bounded resources** — 12 s single-clip cap, 10 MB upload cap, live queue depth 4, 10-minute / 60-segment session limits; overload stops capture instead of accumulating work ([ADR 0006](docs/adr/0006-live-translation-client-vad.md))
 5. **Mobile web today, native only when measured** — responsive web + PWA shell now; no APK or on-device claim without device evidence ([ADR 0004](docs/adr/0004-android-responsive-web-only.md))
+6. **Explicit ASR selection, never silent fallback** — Whisper remains the default behind a shared engine contract; TinyASR is optional, pinned, and user-selected, with local-only loading and structured `422`/`503` errors ([ADR 0007](docs/adr/0007-selectable-asr-engines.md))
 
 ---
 
@@ -122,12 +127,12 @@ Single clip: one recording = one WAV upload = one response. Live (beta): each de
 | **Backend API** | FastAPI 0.168.3 + Uvicorn 0.58.0, Pydantic 2.14.4 (`backend/requirements.txt`) | Typed schemas, structured errors, explicit CORS allowlist |
 | **Frontend** | React 19.3.1 + TypeScript 5.9.3 + Vite 8.4.4 (`web/package.json`) | Mobile-first PWA shell; typed API client; strict typechecking |
 | **Audio capture** | Web Audio API + `AudioWorkletNode` (with `ScriptProcessorNode` fallback), 16 kHz mono 16-bit PCM WAV | No native binaries or ffmpeg on mobile browsers; deterministic backend decoding |
-| **ASR** | `openai/whisper-small` @ `973afd24…` (Apache-2.0), `language="zh"` | Local Mandarin-capable transcription; Whisper has no `zh-TW` token (see ADR 0003) |
+| **ASR** | Default `openai/whisper-small` @ `973afd24…` (Apache-2.0), `language="zh"`; optional `TelegramMessenger/TinyASR` @ `0b8ad96c…` (Apache-2.0 + MIT Silero VAD) via pinned native bridge | Local Mandarin-capable transcription; Whisper has no `zh-TW` token (see ADR 0003); TinyASR is opt-in, user-selected, and never auto-downloaded ([ADR 0007](docs/adr/0007-selectable-asr-engines.md)) |
 | **Normalisation** | OpenCC 1.4.2, `s2twp` (Simplified → Traditional with Taiwan usage) | Deterministic, fully offline script normalisation after ASR |
 | **Translation** | `agentlans/zhtw-en` @ `b7e27028…` (CC-BY-4.0, MarianMT fine-tune) | Local Traditional Chinese → English; serves both `/audio` and `/translate` |
 | **Model runtime** | PyTorch 2.16.0, Transformers 5.27.1, SentencePiece 0.2.3 (`backend/requirements-models.txt`) | CPU works; GPU optional via `LINGUATW_DEVICE` |
 | **Deployment (optional)** | Docker Linux containers + named volume `linguatw-models` | Bypasses Windows Smart App Control blocking PyTorch DLLs; weights stay off the slow 9p bind mount |
-| **Tests** | `pytest` (241, including model-free evaluation runner/metrics tests) + `ruff`; Vitest (147 in 12 files) + ESLint + `tsc --noEmit` (recorded - see [Verified](#verified-vs-not-verified)) | Mocked/no-network suites plus documented real-model smoke runs; Phase 6 evaluation runner uses locally supplied data only |
+| **Tests** | `pytest` (264, including model-free evaluation runner/metrics, Phase 7 privacy/offline tests, and Windows bridge-relocation repair/guard tests) + `ruff`; Vitest (160 in 13 files) + ESLint + `tsc --noEmit` (recorded - see [Verified](#verified-vs-not-verified)) | Mocked/no-network suites plus documented real-model smoke runs; Phase 6 evaluation runner uses locally supplied data only |
 
 ---
 
@@ -135,10 +140,12 @@ Single clip: one recording = one WAV upload = one response. Live (beta): each de
 
 ```text
 taiwan-offline-translator-mvp/
-├── backend/                 ← FastAPI app, model manager/engines, WAV decoder,
-│                               setup command, evaluation runner, 241 tests, Dockerfile
+├── backend/                 ← FastAPI app, ASR registry/model manager/engines, WAV decoder,
+│   │                           setup command, TinyASR asset installer, evaluation runner,
+│   │                           264 tests, Dockerfile
+│   └── native/tinyasr-bridge/  # explicit-only pinned Rust/C ABI bridge (no prebuilt binary)
 ├── web/                     ← React + TypeScript + Vite mobile UI: single-clip/live
-│   │                           capture, VAD, queue, ASR selector, 147 tests (12 files), PWA shell
+│   │                           capture, VAD, queue, ASR selector, 160 tests (13 files), PWA shell
 │   └── src/
 │       ├── components/      # TopBar, StatusBanner, EntryCard, LivePanel, SettingsSheet, …
 │       ├── audio/           # recorder, WAV encode, VAD segmenter
@@ -154,6 +161,8 @@ taiwan-offline-translator-mvp/
 │   └── live-translation-plan-v2.md     # options behind ADR 0006
 ├── assets/                  ← branding (icon, wordmark), final app screenshots, concept art
 ├── docker-compose.yml       ← optional Linux CPU backend on a Docker named model volume
+├── RELEASE_NOTES.md, FIRST_RELEASE_CHECKLIST.md
+├── THIRD_PARTY_NOTICES.md   ← model/runtime attribution and license caveats
 ├── AGENTS.md                ← agent workflow instructions
 └── README.md                ← this file
 ```
@@ -202,6 +211,8 @@ python -m venv .venv
 ```
 
 This downloads only the two pinned TinyASR files (~37.4 MiB compressed) from Hugging Face, verifies their exact size and SHA-256 before decompression, and installs `zh.tzf`, `silero_vad.onnx`, and `manifest.json` under `<cache>/tinyasr/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/`. It prints the source URLs, sizes, checksums, destination, progress, and the licence/attribution notice. Re-running verifies the installed files and skips without downloading; a failed run removes staging files and leaves unrelated cache content untouched. Serving remains offline-locked.
+
+On Windows, build the native bridge with `backend/native/tinyasr-bridge/Dockerfile.windows` (Rust 1.100.1 + MinGW, static CRT). Do not use Rust 1.101+ / `nightly-2026-12-29` for the Windows target: its `windows-gnu` native-TLS output contains HIGHLOW code relocations that Windows corrupts under ASLR, causing an access violation on inference. The backend inspects the PE relocation table before calling any export: for an existing DLL with the known small TLS-offset HIGHLOW entries it validates the image base/values and undoes the loader's erroneous ASLR delta in memory before ABI checks; unsupported executable relocations are rejected with a structured unavailable reason instead of crashing. A bridge built with Rust 1.100.1 has no such relocations and needs no repair.
 
 To uninstall TinyASR, remove only its cache subdirectory (Whisper/Marian `hub/` files and the separately built native bridge are untouched):
 
@@ -350,7 +361,7 @@ Errors use `{"error": {"code", "message", "retryable"}}` (400/413/415/422/404/40
 | Translation | `agentlans/zhtw-en` (MarianMT fine-tune, requires attribution) | `b7e27028edf948c41bb9ddf7253c25b9fb8dbd9a` | CC-BY-4.0 | ~310 MB (`model.safetensors`) |
 | Smoke-eval data (not redistributed here) | `adi-gov-tw/Taiwan-Tongues-ASR-CE-dataset-zhtw-sample` | `main` snapshot 2026-12-20 | CC0-1.0 | 20 clips from a 35.6 MB test tar |
 
-Model weights are **not** bundled; they are downloaded only by the explicit setup command into a local cache. `agentlans/zhtw-en`'s card states training data derives from Google-Translate-style parallel data and reports only `eval_loss` 0.9878 — no published BLEU/CER. The original README's COCT and NTU ML2021 research leads were not verified or used. Check each artifact's license and attribution terms before redistribution; the repository's MIT license covers only original code and documentation.
+Model weights are **not** bundled; they are downloaded only by the explicit setup command into a local cache. `agentlans/zhtw-en`'s card states training data derives from Google-Translate-style parallel data and reports only `eval_loss` 0.9878 - no published BLEU/CER. The original README's COCT and NTU ML2021 research leads were not verified or used. Check each artifact's license and attribution terms before redistribution; the repository's MIT license covers only original code and documentation. Attribution, pinned revisions, native-bridge notes, and legal-review caveats are collected in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ---
 
@@ -360,10 +371,12 @@ Full commands, outputs and failure examples are in [`docs/EVALS.md`](docs/EVALS.
 
 | Checked on the build host (Windows, CPU) | Not verified / not included |
 |---|---|
-| `pytest`: **241 passed** (157 prior + 84 model-free Phase 6 evaluation tests); `ruff check .`: clean | Human zh-TW speech via a physical microphone or phone (Single clip or Live) |
+| `pytest`: **264 passed** (157 prior + 84 model-free Phase 6 evaluation tests + 19 Phase 7 privacy/offline tests + 4 Windows bridge-relocation repair/guard tests); `ruff check .`: clean | Human zh-TW speech via a physical microphone or phone (Single clip or Live) |
+| Selectable ASR: shared registry with Whisper default parity, optional TinyASR local adapter, explicit `asr_model`/`/models/asr`, structured 422/503 with no fallback, opt-in `--with-tinyasr` checksum setup, Settings selector; real TinyASR bridge/assets and 10-clip Linux-container smoke (preliminary, not a benchmark); Windows TinyASR inference root cause fixed by pinning Rust 1.100.1 and validated in-memory TLS-relocation repair for existing HIGHLOW DLLs; real-Windows TinyASR engine/API verification on this host with the repaired DLL | Real consented Taiwan Mandarin dataset evaluation for both engines; loading the rebuilt 1.100.1 Windows DLL on this specific host (`WinError 4551` from Smart App Control on newly built unsigned binaries; the existing allowed nightly DLL works via the loader's validated in-memory repair); physical airplane-mode/Android checks; no engine is "recommended" |
 | Phase 6 evaluation protocol + offline runner: manifest/WAV validation, explicit engine selection/no auto-install, CER/WER/chrF, condition/latency/stability aggregation, CLI/report tests with fake transport and synthetic WAVs | Real consented Taiwan Mandarin dataset run through the protocol; no release-gate accuracy, latency, RAM, or translation-quality results exist yet (earlier 10/20-clip smokes are preliminary only) |
+| Phase 7 privacy/offline/security audit: TinyASR download URLs/redirects restricted to HTTPS Hugging Face/CDN hosts, service worker explicitly bypasses same-origin backend API paths, UI states inference runs on the backend host (not the phone), no-network startup/both-engine serving/missing-TinyASR-503/no-log-leak/selection-no-install tests; Phase 8 docs/notices updated (`THIRD_PARTY_NOTICES.md`), deferred APK/WASM scope documented | OS-level airplane-mode run for both engines, physical Android/phone-to-LAN or `adb reverse` test, fresh network capture in a real browser session, legal review of third-party notices, loading the rebuilt Windows TinyASR DLL on a policy-permitting host |
 | `npm run typecheck`, `npm run lint`: clean | Any physical Android device/browser; `adb reverse`/LAN/TLS setup |
-| `npm test`: **147 passed** (12 files), including VAD, live capture, queue, ASR model selector/status, repetition guard and mobile App flow tests with mocked audio/API | Live-mode Phase 0 latency gate freshly measured with real models; real-microphone live session; 10-minute real-time soak |
+| `npm test`: **160 passed** (13 files), including VAD, live capture, queue, ASR model selector/status, service-worker API-exclusion VM tests, repetition guard and mobile App flow tests with mocked audio/API | Live-mode Phase 0 latency gate freshly measured with real models; real-microphone live session; 10-minute real-time soak |
 | `npm run build`: production bundle succeeds | Translation quality metrics (BLEU/COMET) or human adequacy ratings |
 | Real pinned weights downloaded (2026-12-20); Linux CPU container (Docker) `/health` `models_ready: true`, real `/audio` HTTP 200 (English 5 s smoke clip, warm ~2.3–3.5 s); 101 tests + ruff pass in container | Mandarin speech via real microphone in a live session; fresh Phase 0 end-of-speech → card latency gate (native Windows `import torch` is blocked by Application Control) |
 | Headless Chrome mobile smoke: record fake mic → `/audio` 200 → Local result card | Desktop clipboard copy success (headless showed "Copy failed"; unit test covers the mocked success path) |
@@ -386,14 +399,15 @@ Full commands, outputs and failure examples are in [`docs/EVALS.md`](docs/EVALS.
 - No cloud inference or fallback, no telemetry/analytics/ads, no remote fonts or CDN scripts in the app. `/docs` is disabled for the same reason.
 - Audio is captured into memory, sent only to the configured API base URL, processed in memory, and never written to disk or browser storage by this app. In Live (beta), each utterance segment is held in memory only until it is uploaded or discarded (Stop/Cancel/tab hide/mode switch/overflow), and only `/health` and `/audio` are contacted. Conversation cards exist only in the current tab's React state and disappear on reload or **Clear conversation**.
 - Backend logs contain request method/path/status and exception types only; no audio, transcripts, translations, live segment IDs, request bodies or credentials.
-- The PWA service worker caches only same-origin static shell assets and ignores cross-origin requests.
-- Setup-time network use: installing Python/Node packages, and running `python -m linguatw.setup_models` which downloads ~1.2 GiB from huggingface.co. `--with-tinyasr` is an explicit opt-in that additionally downloads ~37.4 MiB of pinned TinyASR assets from huggingface.co; the default setup never downloads TinyASR.
+- The PWA service worker (`linguatw-shell-v4`) caches only same-origin static shell assets; it ignores non-GET and cross-origin requests and explicitly bypasses same-origin backend API paths (`/api`, `/audio`, `/translate`, `/health`, `/models`, `/demo`, `/openapi.json`), so API/audio responses are never cached even behind a same-origin reverse proxy.
+- Speech recognition and translation run on the **backend host** at the configured API URL. A phone browser is only a client: unless the backend itself runs on the phone, inference is not phone-local, and on a phone `127.0.0.1` points to the phone itself.
+- Setup-time network use: installing Python/Node packages, and running `python -m linguatw.setup_models` which downloads ~1.2 GiB from huggingface.co. `--with-tinyasr` is an explicit opt-in that additionally downloads ~37.4 MiB of pinned TinyASR assets from huggingface.co; TinyASR download URLs and redirects are restricted to HTTPS `huggingface.co` or its CDN (`*.huggingface.co`, `*.hf.co`) before size/SHA-256 verification. The default setup never downloads TinyASR, and engine selection never installs anything.
 
 ---
 
 ## Phone and LAN Testing (Android Browser)
 
-The web UI is responsive and mobile-first, but a phone browser has two constraints:
+The web UI is responsive and mobile-first. A phone browser is a **client** for a backend host — speech recognition and translation run on the machine at the configured API URL, not on the phone unless the backend itself runs on the phone. The UI states this; do not claim phone-local inference when the backend is on another machine. The phone browser also has two constraints:
 
 1. **`127.0.0.1` is the phone itself**, not your computer. Point the app at an address that reaches the backend:
    - Easiest on a USB-connected Android device: `adb reverse tcp:8000 tcp:8000` (and reverse your web origin port if you serve the UI through the device), then use `http://localhost:<port>` on the phone so the configured API base `http://127.0.0.1:8000` works.
@@ -416,8 +430,8 @@ cd web; npm run typecheck; npm run lint; npm test; npm run build
 
 **Recorded on the build host during MVP validation** (see [Verified vs. not verified](#verified-vs-not-verified) and [`docs/EVALS.md`](docs/EVALS.md)):
 
-- Backend: **241 passed**, `ruff check .` clean (157 before Phase 6; +84 deterministic evaluation protocol/runner tests)
-- Frontend: **147 passed** across 12 files (including VAD, live capture, queue, speech recognition model selector/status, repetition guard, and mobile App flow tests), `typecheck`/`lint`/`build` clean
+- Backend: **264 passed**, `ruff check .` clean (157 before Phase 6; +84 deterministic evaluation protocol/runner tests; +19 Phase 7 privacy/offline/download-policy tests; +4 Windows bridge-relocation repair/guard tests)
+- Frontend: **160 passed** across 13 files (147 before Phase 7; +12 service-worker API-exclusion tests and +1 backend-host/selection-no-install test; includes VAD, live capture, queue, speech recognition model selector/status, repetition guard, and mobile App flow tests), `typecheck`/`lint`/`build` clean
 
 Re-run the commands above on your machine before citing counts for your environment; live-mode and device behaviours still rely on mocked audio until the pending real-microphone/Android checks are done.
 
@@ -426,7 +440,7 @@ Re-run the commands above on your machine before citing counts for your environm
 ## Roadmap
 
 - **ADR 0006 follow-up** — fresh end-of-speech → card latency measurement (p95 ≤ 4.0 s gate) on real Mandarin speech, plus manual microphone/noise/10-minute-soak checks, before `VITE_LINGUATW_LIVE_MODE` defaults on
-- **ADR 0004 backlog (Phase 4)** — choose an on-device inference runtime (native bindings vs WASM) from measurements, app-private model storage, then a signed APK/AAB verified in airplane mode on physical devices
+- **ADR 0004 backlog / separate future work** - selectable ASR and Phase 7–8 hardening do not deliver an APK. A standalone Android APK/Capacitor package or on-device TinyASR runtime (WASM or embedded native) requires a new ADR, licence/runtime review, app-private model storage and consent UX, device measurements, and airplane-mode verification on physical devices
 - **Quality evaluation** — collect or approve a consented/licensed Taiwan Mandarin dataset and run the Phase 6 protocol/runner (`docs/EVALUATION_PROTOCOL.md`); COMET/BLEU or human adequacy ratings and release-gate assessment are still pending, and none are claimed today (see [`docs/EVALS.md`](docs/EVALS.md))
 - **Persistent history** — only with explicit user control; today history is tab-memory only ([ADR 0005](docs/adr/0005-honest-demo-and-health.md))
 - **Compressed uploads / streaming** — any WebSocket/SSE partials, overlap handling, or background recording require a new ADR; none are claimed by the current records
@@ -435,7 +449,7 @@ Re-run the commands above on your machine before citing counts for your environm
 
 ## Documentation
 
-- [Architecture Decision Records](docs/adr/README.md) — the six decisions behind this design, indexed with evidence status
+- [Architecture Decision Records](docs/adr/README.md) - the seven decisions behind this design, indexed with evidence status
 - [DeepWiki: architecture, APIs, configuration, frontend, privacy](docs/DEEPWIKI.md)
 - [Evaluation & verification report with exact results and limits](docs/EVALS.md)
 - [Taiwan Mandarin evaluation protocol and offline runner usage (Phase 6)](docs/EVALUATION_PROTOCOL.md)
@@ -445,10 +459,11 @@ Re-run the commands above on your machine before citing counts for your environm
 - [Live translation design plan v2](docs/live-translation-plan-v2.md) and [ADR 0006: browser VAD + sequential `/audio`](docs/adr/0006-live-translation-client-vad.md)
 - [Release notes](RELEASE_NOTES.md) · [First release checklist](FIRST_RELEASE_CHECKLIST.md) (only verified items checked)
 - [Branding assets](assets/branding/README.md)
+- [Third-party notices, attribution, and license caveats](THIRD_PARTY_NOTICES.md)
 - [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Agent instructions](AGENTS.md)
 
 ---
 
 ## License
 
-[MIT](LICENSE) for original project source and documentation. Third-party models, datasets, libraries and assets remain under their own licenses and conditions.
+[MIT](LICENSE) for original project source and documentation. Third-party models, datasets, libraries and assets remain under their own licenses and conditions; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Legal review of third-party terms and redistribution is still pending.
